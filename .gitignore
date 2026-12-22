@@ -1,0 +1,16 @@
+.godot/
+dist/
+build/
+*.tmp
+*.avi
+*.mp4
+*.apk
+*.exe
+*.pck
+*.p12
+*.jks
+*.keystore
+export_credentials.cfg
+.env
+.env.*
+.bell-tower-signing/

@@ -1,0 +1,1235 @@
+extends Node2D
+
+const W := 450.0
+const H := 800.0
+const G := 980.0
+const R := 18.0
+const START_Y := 567.0
+const START_X := 97.0
+const GOLD := Color("#ffe8aa")
+const TEAL := Color("#6dfbe1")
+const DARK := Color("#092031")
+const TIER := 146.0
+const MODE_NAMES := ["Easy","Medium","Hard"]
+# Delay, slow rise, catch-up rate and desired headroom (in world pixels).
+const WATER_MODES := [
+	Vector4(13.0,12.0,34.0,335.0),
+	Vector4(9.0,23.0,62.0,260.0),
+	Vector4(5.0,39.0,101.0,195.0)
+]
+const FOOT_REACH := 17.0
+const LanternAnimator = preload("res://scripts/lantern_animator.gd")
+const SAVE := "user://bell_tower.cfg"
+var tex := {}
+var font: Font
+var sans: Font
+var gold_button: Texture2D
+var rng := RandomNumberGenerator.new()
+var state := "home"
+var p := Vector2.ZERO
+var v := Vector2.ZERO
+var tier := 0
+var stars := 0
+var best := 0
+var peak := 0
+var new_best := false
+var ground = null
+var boost := true
+var flash := 0.0
+var squash := 0.0
+var inv := 0.0
+var bell_cd := 0.0
+var spring := 0.0
+var spring_target: Node2D
+var spring_steps := 0
+var spring_flight := false
+var spring_rng := RandomNumberGenerator.new()
+var difficulty := 0
+var view_h := H
+var aim_cache_key := Vector4.INF
+var aim_points := PackedVector2Array()
+var aim_landing := Vector2.INF
+var clock := 0.0
+var motion_clock := 0.0
+var screen_age := 1.0
+var previous_screen := "home"
+var saved_runs := {}
+var switch_motion := {}
+var feedback_rect := Rect2()
+var feedback_age := 1.0
+var finger_point := Vector2.ZERO
+var finger_age := 1.0
+var score_visual := 0.0
+var visual_stars := 0
+var star_pulse := 0.0
+var run_time := 0.0
+var water := 748.0
+var camera := 0.0
+var next_tier := 0
+var route_x := 0.0
+var platforms: Array = []
+var hazards: Array = []
+var pickups: Array = []
+var particles: Array = []
+var aim := false
+var pointer := -99
+var down := Vector2.ZERO
+var cursor_point := Vector2.ZERO
+var ui: Control
+var buttons := {}
+var opts := {"Music":true, "Sound Effects":true, "Haptics":false}
+var sounds := {}
+var music: AudioStreamPlayer
+var active_effects: Array[AudioStreamPlayer] = []
+const EFFECT_GAIN := {"jump":-9.0,"land":-13.0,"spring":-8.0,"boost":-10.0,"bell":-11.0,"star":-12.0,"hit":-10.0,"splash":-10.0,"out":-9.0,"oil":-13.0,"ui":-16.0}
+var defeat_time := 0.0
+var defeat_flood := false
+var defeat_ui_ready := false
+var airborne_time := 0.0
+var hurt_left := 0.0
+var aim_load := 0.0
+var landing_left := 0.0
+const LANDING_LENGTH := 0.24
+var facing := 1.0
+var floor_edges := {}
+var rig = LanternAnimator.new()
+var boost_seen := false
+var run_seed := -1
+var desktop_hosted := false
+
+func _ready() -> void:
+	for id in ["tower","lantern","unlit","stone","crack","spring","bell","spikes","star","oil","glow"]:
+		var asset_path := "res://art/%s.svg" % id
+		if id == "tower": asset_path = "res://art/tower.jpg"
+		tex[id] = load(asset_path)
+	for id in ["home","settings","out","home-fill","out-fill","switch-on","switch-off","pause-panel","left-badge","star-badge","pause-badge","boost-badge","stone","stone-right","spring","bell","star","lantern"]:
+		var res: String = "res://art/reference/"+id+(".jpg" if id in ["home","settings","out"] else ".png")
+		tex["ref_"+id] = load(res)
+	for id in ["stone","stone-right","spring","bell","star","lantern"]:
+		tex[id] = tex["ref_"+id]
+	tex.unlit = tex.lantern
+	rig.setup(tex.lantern,preload("res://art/reference/lantern-standing.png"))
+	floor_edges.stone = sample_floor_edge(tex.stone)
+	floor_edges["stone-right"] = sample_floor_edge(tex["stone-right"])
+	gold_button = load("res://art/button-gold.svg")
+	font = load("res://art/title.ttf")
+	sans = load("res://art/body.ttf")
+	for id in ["jump","land","boost","spring","bell","star","hit","splash","out","oil","ui"]:
+		sounds[id] = load("res://audio/%s.wav" % id)
+	music = AudioStreamPlayer.new()
+	var soundtrack: AudioStreamOggVorbis = load("res://audio/music.ogg")
+	soundtrack.loop = true
+	music.stream = soundtrack
+	music.volume_db = -9.0
+	add_child(music)
+	read_save()
+	load_run_slots()
+	for key in opts: switch_motion[key] = 1.0 if opts[key] else 0.0
+	spring_rng.randomize()
+	if OS.has_feature("android"):
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	get_viewport().size_changed.connect(refresh_layout)
+	refresh_layout()
+	apply_music()
+
+func read_save() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SAVE) != OK: return
+	best = int(cfg.get_value("run","best",0))
+	difficulty = clampi(int(cfg.get_value("settings","difficulty",0)),0,2)
+	for key in opts: opts[key] = bool(cfg.get_value("settings",key,opts[key]))
+
+func save() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("run","best",best)
+	for key in opts: cfg.set_value("settings",key,opts[key])
+	cfg.set_value("settings","difficulty",difficulty)
+	cfg.save(SAVE)
+
+func apply_music() -> void:
+	if opts.Music and not music.playing: music.play()
+	if not opts.Music: music.stop()
+	if not opts["Sound Effects"]:
+		for effect in active_effects:
+			if is_instance_valid(effect):
+				effect.stop()
+				effect.queue_free()
+		active_effects.clear()
+
+func sound(id:String) -> void:
+	if not opts["Sound Effects"]: return
+	if active_effects.size() >= 8:
+		var oldest: AudioStreamPlayer = active_effects.pop_front()
+		if is_instance_valid(oldest):
+			oldest.stop()
+			oldest.queue_free()
+	var player := AudioStreamPlayer.new()
+	player.stream = sounds.get(id)
+	if player.stream == null:
+		player.free()
+		return
+	player.volume_db = EFFECT_GAIN.get(id,-12.0)
+	if id in ["jump","land"]: player.pitch_scale = randf_range(0.96,1.04)
+	add_child(player)
+	active_effects.append(player)
+	player.finished.connect(func():
+		active_effects.erase(player)
+		player.queue_free())
+	player.play()
+
+func buzz(ms:int) -> void:
+	if opts.Haptics: Input.vibrate_handheld(ms)
+
+func set_screen(screen:String) -> void:
+	if screen!=state:
+		previous_screen = state
+		screen_age = 0.0
+		feedback_age = 1.0
+	if state in ["play","pause"] and screen in ["home","pause"]:
+		persist_run()
+		if screen=="home": finish_record()
+	aim = false
+	pointer = -99
+	state = screen
+	if state == "out":
+		defeat_time = 0.0
+		defeat_ui_ready = false
+	build_ui()
+
+func start_run() -> void:
+	if state in ["play","pause"]: finish_record()
+	if run_seed < 0: rng.randomize()
+	else: rng.seed = run_seed
+	p = Vector2(START_X,START_Y-R)
+	v = Vector2.ZERO
+	tier = 0
+	stars = 0
+	peak = 0
+	score_visual = 0.0
+	visual_stars = 0
+	star_pulse = 0.0
+	new_best = false
+	boost = true
+	boost_seen = false
+	inv = 0.0
+	bell_cd = 0.0
+	flash = 0.0
+	squash = 0.0
+	spring = 0.0
+	spring_target = null
+	spring_flight = false
+	spring_steps = 0
+	aim_cache_key = Vector4.INF
+	camera = maxf(0.0,H-view_h)*0.65
+	water = 750.0
+	run_time = 0.0
+	airborne_time = 0.0
+	hurt_left = 0.0
+	aim_load = 0.0
+	landing_left = 0.0
+	facing = 1.0
+	defeat_flood = false
+	for old in platforms+hazards: old.queue_free()
+	platforms.clear()
+	hazards.clear()
+	pickups.clear()
+	particles.clear()
+	ground = platform(96,0,192,"stone")
+	platform(377,1,145,"stone")
+	platform(98,2,192,"stone")
+	platform(275,3,134,"stone")
+	var lesson_spring = platform(132,2,66,"spring")
+	lesson_spring.sprite_only = true
+	pickups.append({"p":Vector2(258,324),"kind":"star","taken":false})
+	pickups.append({"p":Vector2(119,y_for(3)-34),"kind":"star","taken":false})
+	make_hazard(398,155,"bell",0.19)
+	route_x = 275.0
+	next_tier = 4
+	fill_tower()
+	set_screen("play")
+	persist_run()
+
+func y_for(t:int) -> float:
+	return START_Y-TIER*t
+
+func platform(x:float,t:int,width:float,kind:String) -> Node2D:
+	var node = preload("res://scenes/Platform.tscn").instantiate()
+	node.configure(x,y_for(t),t,width,kind)
+	add_child(node)
+	platforms.append(node)
+	return node
+
+func clear_old() -> void:
+	for a in platforms.duplicate():
+		if a.position.y > water+100 and a != ground and a != spring_target:
+			platforms.erase(a)
+			a.queue_free()
+	for a in hazards.duplicate():
+		if a.position.y > water+260:
+			hazards.erase(a)
+			a.queue_free()
+	for a in pickups.duplicate():
+		if a.p.y > water+100: pickups.erase(a)
+
+func make_hazard(x:float,y:float,kind:String,phase:float) -> void:
+	var node = preload("res://scenes/Hazard.tscn").instantiate()
+	node.configure(x,y,kind,phase,run_time)
+	add_child(node)
+	hazards.append(node)
+
+func normal_route(dx:float,dy:float) -> bool:
+	var vy := -620.0
+	var discriminant := vy*vy-2.0*G*dy
+	if discriminant <= 0.0: return false
+	var flight := (-vy+sqrt(discriminant))/G
+	return Vector2(dx/flight,vy).length() <= 735.0
+
+func fill_tower() -> void:
+	while y_for(next_tier) > camera-430.0:
+		add_tier()
+
+func add_tier() -> void:
+	var t := next_tier
+	var side := 1.0 if route_x < W/2.0 else -1.0
+	var d := minf((t-4)*0.018,1.0)
+	var x := clampf(route_x+side*rng.randf_range(105+36*d,167+38*d),70,380)
+	if not normal_route(x-route_x,TIER): x = clampf(route_x+side*112.0,74,376)
+	platform(x,t,lerpf(134,78,d)+rng.randf_range(-6,6),"stone")
+	var other := W-x+rng.randf_range(-25,25)
+	if t%3 != 1 and absf(other-x) > 129:
+		var kind := "spring" if t%4==0 else "crack"
+		other = clampf(other,54,396)
+		platform(other,t,70,kind)
+		pickups.append({"p":Vector2(other,y_for(t)-43),"kind":"star","taken":false})
+		if t >= 7 and t%5 == 0: make_hazard(other+26*signf(other-x),y_for(t)-12,"spikes",0.0)
+	else:
+		pickups.append({"p":Vector2(x+side*13,y_for(t)-42),"kind":"star","taken":false})
+	if t%5 == 2:
+		var edge := 33.0 if x > W/2.0 else W-33.0
+		make_hazard(edge,y_for(t)-166,"bell",rng.randf_range(0,TAU))
+	route_x = x
+	next_tier += 1
+
+func velocity(offset:Vector2) -> Vector2:
+	var drag := -offset.limit_length(125.0)
+	return drag*6.85
+
+func start_pointer(id:int,at:Vector2) -> void:
+	if state != "play" or spring>0.0 or pointer != -99: return
+	pointer = id
+	finger_age = 0.0
+	finger_point = at
+	if ground != null:
+		aim = true
+		down = at
+		cursor_point = at
+	else:
+		use_boost()
+
+func end_pointer(id:int,at:Vector2) -> void:
+	if pointer != id: return
+	if aim and ground != null and (at-down).length() >= 12.0:
+		jump(velocity(at-down))
+	aim = false
+	pointer = -99
+
+func _input(event:InputEvent) -> void:
+	if pointer == -99: return
+	if event is InputEventScreenTouch and not event.pressed and event.index == pointer:
+		end_pointer(event.index,event.position if not event.canceled else down)
+		get_viewport().set_input_as_handled()
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and pointer == -1:
+		end_pointer(-1,event.position)
+		get_viewport().set_input_as_handled()
+
+func _unhandled_input(event:InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE:
+			if state == "play": set_screen("pause")
+			elif state == "pause": set_screen("play")
+			elif state in ["settings","modes"]: set_screen("home")
+			elif state=="continue": set_screen("modes")
+		elif event.keycode == KEY_SPACE and state == "play":
+			use_boost()
+		return
+	if state != "play": return
+	if event is InputEventScreenTouch:
+		if event.pressed: start_pointer(event.index,event.position)
+		else: end_pointer(event.index,event.position if not event.canceled else down)
+	elif event is InputEventScreenDrag and pointer == event.index:
+		cursor_point = event.position
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed: start_pointer(-1,event.position)
+		else: end_pointer(-1,event.position)
+	elif event is InputEventMouseMotion and pointer == -1:
+		cursor_point = event.position
+
+func _notification(what:int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and state in ["play","pause"]:
+		persist_run()
+		finish_record()
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if state == "play": set_screen("pause")
+		elif state in ["pause","settings","modes"]: set_screen("home")
+		elif state=="continue": set_screen("modes")
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT,NOTIFICATION_APPLICATION_PAUSED] and state == "play":
+		set_screen("pause")
+
+func jump(launch:Vector2, spring_jump:bool=false) -> void:
+	if ground == null: return
+	ground = null
+	v = launch
+	airborne_time = 0.0
+	aim_load = 0.0
+	landing_left = 0.0
+	squash = -0.13
+	fx(p+Vector2(0,R),GOLD,9,1.0)
+	sound("spring" if spring_jump else "jump")
+
+func use_boost() -> void:
+	if ground != null or not boost or state != "play" or spring_flight: return
+	boost = false
+	boost_seen = true
+	v.y = minf(v.y, maxf(v.y-260.0,-1050.0))
+	flash = 0.32
+	fx(p+Vector2(0,12),Color("#ffad50"),16,1.6)
+	sound("boost")
+	buzz(12)
+
+func choose_spring_destination(level:int) -> Node2D:
+	spring_steps = spring_rng.randi_range(3,5)
+	var destination := level+spring_steps
+	# Place the ordinary route before solving the trajectory, even off screen.
+	while next_tier<=destination:
+		add_tier()
+	for a in platforms:
+		if a.tier==destination and a.kind=="stone" and not a.broken: return a
+	# A missing ledge should never turn a bonus bounce into a fall.
+	return platform(clampf(p.x,75.0,W-75.0),destination,130.0,"stone")
+
+func launch_spring() -> void:
+	if ground==null or not is_instance_valid(spring_target): return
+	var dy:float = spring_target.surface_y()-R-p.y
+	# Apex is above the destination but below the next platform's surface.
+	var vy := -sqrt(2.0*G*(-dy+75.0))
+	var landing_t := (-vy+sqrt(vy*vy+2.0*G*dy))/G
+	var vx := (spring_target.position.x-p.x)/landing_t
+	spring_flight = true
+	jump(Vector2(vx,vy),true)
+
+func land(a:Node2D) -> void:
+	var spring_arrival := spring_flight
+	spring_flight = false
+	spring_target = null
+	spring_steps = 0
+	p.y = a.surface_y()-R
+	v = Vector2.ZERO
+	tier = a.tier
+	ground = a
+	boost = true
+	squash = 0.22
+	landing_left = LANDING_LENGTH
+	fx(p+Vector2(0,R),Color("#d4b377"),8,0.75)
+	if spring_arrival:
+		inv = maxf(inv,0.65)
+		water = maxf(water,p.y+R+100.0)
+	if a.kind == "crack" and a.warning < 0.0: a.warning = 0.82
+	if a.kind == "spring":
+		spring = 0.16
+		spring_target = choose_spring_destination(a.tier)
+	else:
+		sound("land")
+	if state=="play": persist_run()
+
+func landing_hit(before:Vector2,after:Vector2,only:Node2D=null) -> Dictionary:
+	if after.y<=before.y: return {}
+	var hit = null
+	var earliest := 2.0
+	var best_support := -INF
+	for a in platforms:
+		if a.broken or (only!=null and a!=only): continue
+		var surface:float = a.surface_y()
+		if before.y+R>surface+0.01 or after.y+R<surface: continue
+		var ratio := clampf((surface-R-before.y)/(after.y-before.y),0.0,1.0)
+		var cross := lerpf(before.x,after.x,ratio)
+		var left:float = a.position.x-a.width*0.5
+		var right:float = a.position.x+a.width*0.5
+		var support := minf(cross-left,right-cross)
+		if support < -FOOT_REACH: continue
+		if ratio < earliest-0.0001 or (absf(ratio-earliest)<0.0001 and support>best_support):
+			earliest = ratio
+			best_support = support
+			hit = a
+	if hit==null: return {}
+	return {"ledge":hit,"point":Vector2(lerpf(before.x,after.x,earliest),hit.surface_y()-R)}
+
+func air_step(at:Vector2,speed:Vector2,dt:float) -> Vector4:
+	at += speed*dt+Vector2(0,G*dt*dt*0.5)
+	speed.y += G*dt
+	if at.x<R or at.x>W-R:
+		at.x = clampf(at.x,R,W-R)
+		speed.x *= -0.18
+	return Vector4(at.x,at.y,speed.x,speed.y)
+
+func refresh_aim(launch:Vector2) -> void:
+	var key := Vector4(p.x,p.y,launch.x,launch.y)
+	if key==aim_cache_key: return
+	aim_cache_key = key
+	aim_points.clear()
+	aim_landing = Vector2.INF
+	var sim := p
+	var mov := launch
+	for i in range(1,241):
+		var step := air_step(sim,mov,1.0/120.0)
+		var next := Vector2(step.x,step.y)
+		var hit := landing_hit(sim,next)
+		if not hit.is_empty():
+			aim_landing = hit.point
+			break
+		if i%5==0: aim_points.append(next)
+		if next.y>water+30.0: break
+		sim = next
+		mov = Vector2(step.z,step.w)
+
+func water_height_at(previous:float,dt:float) -> float:
+	var mode:Vector4 = WATER_MODES[difficulty]
+	if run_time<=mode.x: return previous
+	var target := minf(previous,maxf(p.y+mode.w,camera+view_h*0.83))
+	return minf(previous-dt*(mode.y+minf(peak*0.12,15.0)),move_toward(previous,target,dt*mode.z))
+
+func finish_record() -> void:
+	if peak > best:
+		best = peak
+		new_best = true
+		save()
+
+func end_run(flood:bool) -> void:
+	if state != "play": return
+	defeat_flood = flood
+	hurt_left = 0.0
+	fx(p,Color("#77dbd8") if flood else GOLD,29,2.3)
+	if flood: sound("splash")
+	sound("out")
+	buzz(65)
+	finish_record()
+	remove_run_slot(difficulty)
+	set_screen("out")
+
+func update_effects(dt:float) -> void:
+	for item in particles.duplicate():
+		item.life -= dt
+		if item.life <= 0:
+			particles.erase(item)
+		else:
+			item.v.y += 150.0*dt
+			item.p += item.v*dt
+func pause_motion() -> float:
+	return smoothstep(0.0,0.24,screen_age)
+
+func update_presentation(dt:float) -> void:
+	motion_clock += dt
+	screen_age += dt
+	feedback_age += dt
+	finger_age += dt
+	for key in opts:
+		switch_motion[key] = lerpf(float(switch_motion.get(key,0.0)),1.0 if opts[key] else 0.0,1.0-exp(-dt*20.0))
+	score_visual = move_toward(score_visual,float(peak),dt*maxf(16.0,absf(float(peak)-score_visual)*9.0))
+	if stars!=visual_stars:
+		visual_stars=stars
+		star_pulse=1.0
+	star_pulse=maxf(0.0,star_pulse-dt*4.2)
+	if is_instance_valid(ui) and state=="pause":
+		var amount := 0.94+0.06*pause_motion()
+		ui.scale=Vector2.ONE*amount
+		ui.position=Vector2(W,view_h)*0.5*(1.0-amount)+Vector2(0,(1.0-pause_motion())*14.0)
+
+func _process(dt:float) -> void:
+	update_presentation(dt)
+	# Render even while paused, independently of the gameplay clock.
+	queue_redraw()
+
+func _physics_process(dt:float) -> void:
+	if state != "pause": clock += dt
+	queue_redraw()
+	if state == "out":
+		defeat_time += dt
+		update_effects(dt)
+		if not defeat_ui_ready and defeat_time >= LanternAnimator.DEFEAT_LENGTH:
+			defeat_ui_ready = true
+			build_ui()
+		return
+	if state != "play": return
+	run_time += dt
+	hurt_left = maxf(0.0,hurt_left-dt)
+	landing_left = maxf(0.0,landing_left-dt)
+	var target_load := smoothstep(12.0,125.0,(cursor_point-down).length()) if aim and ground!=null else 0.0
+	aim_load = move_toward(aim_load,target_load,dt*7.0)
+	if ground == null:
+		airborne_time += dt
+		if absf(v.x)>65.0:
+			facing = 1.0 if v.x>0.0 else -1.0
+	else:
+		airborne_time = 0.0
+	inv = maxf(0,inv-dt)
+	bell_cd = maxf(0,bell_cd-dt)
+	flash = maxf(0,flash-dt)
+	squash = move_toward(squash,0.0,dt*1.5)
+	for a in platforms:
+		if a.kind == "crack" and a.warning >= 0 and not a.broken:
+			a.warning -= dt
+			if a.warning <= 0.0:
+				a.broken = true
+				aim_cache_key = Vector4.INF
+				fx(a.position,Color("#bb9a69"),24,1.5)
+				if ground == a:
+					ground = null
+					aim = false
+					v.y = 55.0
+	if spring>0.0:
+		spring -= dt
+		if ground!=null:
+			p.y = ground.surface_y()-R+8.0*sin(clampf(spring/0.16,0.0,1.0)*PI)
+		if spring<=0.0 and ground!=null:
+			p.y = ground.surface_y()-R
+			launch_spring()
+	if ground==null:
+		var before := p
+		var step := air_step(p,v,dt)
+		p = Vector2(step.x,step.y)
+		v = Vector2(step.z,step.w)
+		if v.y>0.0:
+			var hit := landing_hit(before,p,spring_target if spring_flight else null)
+			if not hit.is_empty():
+				p = hit.point
+				land(hit.ledge)
+	if not spring_flight and spring<=0.0:
+		update_hazards()
+	for item in pickups:
+		if not item.taken and p.distance_to(item.p)<30.0:
+			item.taken = true
+			fx(item.p,GOLD,13,1.3)
+			stars += 1
+			sound("oil" if item.kind=="oil" else "star")
+	peak = maxi(peak,maxi(0,floori((START_Y-R-p.y)/18.0)))
+	var target := minf(maxf(0.0,H-view_h)*0.65,p.y-view_h*0.655)
+	camera = lerpf(camera,target,1.0-exp(-dt*(8.0 if spring_flight else (7.8 if v.y>0.0 else 4.5))))
+	water = water_height_at(water,dt)
+	if p.y+R>water and not spring_flight and spring<=0.0:
+		end_run(true)
+		return
+	fill_tower()
+	clear_old()
+	update_effects(dt)
+
+func update_hazards() -> void:
+	for a in hazards:
+		var at:Vector2 = a.hit_point(run_time)
+		if a.kind == "spikes":
+			if inv>0 or absf(p.x-at.x)>30 or absf(p.y-at.y)>24: continue
+			inv = 0.95
+			knock(at,225,-245)
+			hurt_left = LanternAnimator.DAMAGE_LENGTH
+			sound("hit")
+			buzz(32)
+		elif inv<=0 and bell_cd<=0 and p.distance_to(at)<40:
+			bell_cd = 0.62
+			knock(at,360,-170)
+			hurt_left = LanternAnimator.DAMAGE_LENGTH
+			sound("bell")
+			buzz(28)
+			fx(p,GOLD,12,1.0)
+
+func knock(at:Vector2,power:float,lift:float) -> void:
+	ground = null
+	aim = false
+	spring = 0
+	var direction := 1.0 if p.x>=at.x else -1.0
+	v = Vector2(direction*power,minf(v.y,lift))
+
+func fx(at:Vector2,color:Color,count:int,speed:float) -> void:
+	for i in count:
+		var ang := rng.randf_range(0,TAU)
+		particles.append({"p":at,"v":Vector2.from_angle(ang)*rng.randf_range(35,110)*speed,"life":rng.randf_range(0.25,0.7),"color":color,"size":rng.randf_range(1,4)})
+
+func style(fill:Color,border:Color,radius:int=15,width:int=2) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = fill
+	box.border_color = border
+	box.set_border_width_all(width)
+	box.set_corner_radius_all(radius)
+	box.anti_aliasing = true
+	box.shadow_color = Color(0.01,0.03,0.05,0.68)
+	box.shadow_size = 5
+	box.shadow_offset = Vector2(0,4)
+	return box
+
+func panel(rect:Rect2,fill:Color=Color("#102738"),border:Color=Color("#a36a34"),radius:int=18) -> void:
+	draw_style_box(style(fill,border,radius),rect)
+
+func label_center(txt:String,y:float,size:int,color:Color=GOLD,face:Font=null,x:float=W/2.0) -> void:
+	var used := font if face==null else face
+	var wid := used.get_string_size(txt,HORIZONTAL_ALIGNMENT_LEFT,-1,size).x
+	var at := Vector2(x-wid*0.5,y)
+	draw_string(used,at+Vector2(1,3),txt,HORIZONTAL_ALIGNMENT_LEFT,-1,size,Color("#06131b"))
+	draw_string(used,at,txt,HORIZONTAL_ALIGNMENT_LEFT,-1,size,color)
+
+func button(id:String,txt:String,x:float,y:float,w:float,h:float,action:Callable,primary:bool=false,sz:int=24) -> Button:
+	var b := Button.new()
+	b.name = id
+	b.text = txt
+	b.position = Vector2(x,y)
+	b.size = Vector2(w,h)
+	if state!="play":
+		b.position *= menu_scale()
+		b.scale = menu_scale()
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	b.add_theme_font_override("font",font)
+	b.add_theme_font_size_override("font_size",sz)
+	var bg := Color("#e8a63f") if primary else Color("#112b3c")
+	var fg := Color("#152433") if primary else GOLD
+	b.add_theme_color_override("font_color",fg)
+	b.add_theme_color_override("font_hover_color",fg)
+	b.add_theme_color_override("font_focus_color",fg)
+	b.add_theme_color_override("font_pressed_color",fg)
+	b.add_theme_color_override("font_outline_color",Color(0.0,0.0,0.0,0.0))
+	if primary:
+		var metallic := StyleBoxTexture.new()
+		metallic.texture = gold_button
+		metallic.set_texture_margin_all(21)
+		metallic.content_margin_top = 4.0
+		metallic.content_margin_bottom = 4.0
+		metallic.content_margin_left = 12.0
+		metallic.content_margin_right = 12.0
+		b.add_theme_stylebox_override("normal",metallic)
+	else:
+		b.add_theme_stylebox_override("normal",style(bg,Color("#e6bb68"),16))
+	b.add_theme_stylebox_override("hover",style(bg.lightened(0.15),Color("#ffeab2"),16))
+	b.add_theme_stylebox_override("pressed",style(bg.darkened(0.17),Color("#edc881"),16))
+	b.add_theme_stylebox_override("focus",style(Color(0,0,0,0),Color("#fff3be"),16))
+	b.button_down.connect(func():
+		feedback_rect=b.get_global_rect()
+		feedback_age=0.0
+		if opts.Haptics: buzz(9))
+	b.pressed.connect(func(): sound("ui"); action.call())
+	ui.add_child(b)
+	buttons[id] = b
+	return b
+
+func action_home() -> void:
+	set_screen("home")
+
+func ref_box(x:float,y:float,w:float,h:float) -> Rect2:
+	return Rect2(x*W/941.0,y*H/1672.0,w*W/941.0,h*H/1672.0)
+
+func skin_button(id:String,txt:String,area:Rect2,action:Callable) -> Button:
+	var b := button(id,txt,area.position.x,area.position.y,area.size.x,area.size.y,action,false,14)
+	b.tooltip_text = txt
+	for key in ["font_color","font_hover_color","font_focus_color","font_pressed_color","font_outline_color"]:
+		b.add_theme_color_override(key,Color.TRANSPARENT)
+	b.add_theme_stylebox_override("normal",StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("hover",style(Color(1.0,0.83,0.51,0.045),Color(1.0,0.86,0.58,0.55),13,1))
+	b.add_theme_stylebox_override("pressed",style(Color(0.008,0.027,0.035,0.23),Color(1.0,0.88,0.55,0.65),13,1))
+	b.add_theme_stylebox_override("focus",style(Color.TRANSPARENT,Color("#fff0a6"),14,2))
+	return b
+
+func toggle(key:String,b:Button) -> void:
+	opts[key] = not opts[key]
+	b.text = "ON" if opts[key] else "OFF"
+	b.tooltip_text = key + ": " + b.text
+	apply_music()
+	save()
+	if key == "Sound Effects" and opts[key]: sound("ui")
+	if key == "Haptics" and opts[key]: buzz(26)
+
+func refresh_layout() -> void:
+	view_h = maxf(400.0,get_viewport_rect().size.y)
+	build_ui()
+
+func menu_scale() -> Vector2:
+	# The original art and its controls use the same full-height mapping.
+	return Vector2(1.0,view_h/H)
+
+func slot_path(mode:int) -> String:
+	return "user://bell_tower_mode_%d.cfg" % mode
+
+func load_run_slots() -> void:
+	saved_runs.clear()
+	for mode in MODE_NAMES.size():
+		var cfg := ConfigFile.new()
+		if cfg.load(slot_path(mode))!=OK: continue
+		var data:Variant = cfg.get_value("run","snapshot",{})
+		if valid_run(data,mode):
+			saved_runs[mode]=data
+
+func valid_run(data:Variant,mode:int) -> bool:
+	if not data is Dictionary or data.get("version",0)!=1 or data.get("mode",-1)!=mode: return false
+	if not data.get("position") is Vector2 or not data.get("velocity") is Vector2: return false
+	for key in ["tier","peak","stars","time","water","camera","route_x","next_tier","rng","spring_rng","ground","spring_target","spring","spring_flight","spring_steps","boost","boost_seen","facing","inv","bell_cd","airborne","squash","platforms","hazards","pickups"]:
+		if not data.has(key): return false
+	for key in ["platforms","hazards","pickups"]:
+		if not data[key] is Array: return false
+	if data.platforms.is_empty(): return false
+	for a in data.platforms:
+		if not a is Dictionary or not a.has_all(["position","tier","width","kind","warning","broken","sprite_only"]) or not a.position is Vector2: return false
+	for a in data.hazards:
+		if not a is Dictionary or not a.has_all(["position","kind","phase","spawned"]) or not a.position is Vector2: return false
+	return true
+
+func persist_run() -> void:
+	if state not in ["play","pause"]: return
+	var floors:Array = []
+	for floor_node in platforms:
+		floors.append({"position":floor_node.position,"tier":floor_node.tier,"width":floor_node.width,"kind":floor_node.kind,"warning":floor_node.warning,"broken":floor_node.broken,"sprite_only":floor_node.sprite_only})
+	var dangers:Array = []
+	for hazard_node in hazards:
+		dangers.append({"position":hazard_node.position,"kind":hazard_node.kind,"phase":hazard_node.phase,"spawned":hazard_node.spawned})
+	var data := {
+		"version":1,"mode":difficulty,"position":p,"velocity":v,"tier":tier,"peak":peak,"stars":stars,
+		"time":run_time,"water":water,"camera":camera,"route_x":route_x,"next_tier":next_tier,
+		"rng":rng.state,"spring_rng":spring_rng.state,"ground":platforms.find(ground),
+		"spring_target":platforms.find(spring_target),"spring":spring,"spring_flight":spring_flight,"spring_steps":spring_steps,
+		"boost":boost,"boost_seen":boost_seen,"facing":facing,"inv":inv,"bell_cd":bell_cd,
+		"airborne":airborne_time,"squash":squash,"platforms":floors,"hazards":dangers,"pickups":pickups.duplicate(true)
+	}
+	var cfg := ConfigFile.new()
+	cfg.set_value("run","snapshot",data)
+	var target := slot_path(difficulty)
+	var tmp := target+".tmp"
+	if cfg.save(tmp)==OK:
+		var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp),ProjectSettings.globalize_path(target))
+		if err==OK: saved_runs[difficulty]=data
+
+func remove_run_slot(mode:int) -> void:
+	saved_runs.erase(mode)
+	if FileAccess.file_exists(slot_path(mode)): DirAccess.remove_absolute(ProjectSettings.globalize_path(slot_path(mode)))
+
+func choose_difficulty(mode:int) -> void:
+	difficulty = clampi(mode,0,2)
+	save()
+
+func enter_mode(mode:int) -> void:
+	choose_difficulty(mode)
+	if saved_runs.has(difficulty): set_screen("continue")
+	else: start_run()
+
+func resume_saved_run() -> void:
+	if not saved_runs.has(difficulty):
+		start_run()
+		return
+	var data:Dictionary = saved_runs[difficulty]
+	for old in platforms+hazards: old.queue_free()
+	platforms.clear()
+	hazards.clear()
+	particles.clear()
+	ground=null
+	spring_target=null
+	p = data.position
+	v = data.velocity
+	tier=int(data.tier)
+	peak=int(data.peak)
+	stars=int(data.stars)
+	score_visual=float(peak)
+	visual_stars=stars
+	star_pulse=0.0
+	run_time=float(data.time)
+	water=float(data.water)
+	camera=float(data.camera)
+	route_x=float(data.route_x)
+	next_tier=int(data.next_tier)
+	rng.state=int(data.rng)
+	spring_rng.state=int(data.spring_rng)
+	boost=bool(data.boost)
+	boost_seen=bool(data.boost_seen)
+	facing=float(data.facing)
+	inv=float(data.inv)
+	bell_cd=float(data.bell_cd)
+	airborne_time=float(data.airborne)
+	squash=float(data.squash)
+	flash=0.0
+	hurt_left=0.0
+	landing_left=0.0
+	aim_load=0.0
+	new_best=false
+	defeat_flood=false
+	aim_cache_key=Vector4.INF
+	for floor_data in data.platforms:
+		var a=platform(floor_data.position.x,int(floor_data.tier),float(floor_data.width),str(floor_data.kind))
+		a.position=floor_data.position
+		a.warning=floor_data.warning
+		a.broken=floor_data.broken
+		a.sprite_only=floor_data.sprite_only
+	for hazard_data in data.hazards:
+		make_hazard(hazard_data.position.x,hazard_data.position.y,str(hazard_data.kind),float(hazard_data.phase))
+		hazards[-1].spawned=float(hazard_data.spawned)
+	var ground_index:=int(data.ground)
+	if ground_index>=0 and ground_index<platforms.size(): ground=platforms[ground_index]
+	var spring_index:=int(data.spring_target)
+	if spring_index>=0 and spring_index<platforms.size(): spring_target=platforms[spring_index]
+	spring=float(data.spring)
+	spring_flight=bool(data.spring_flight) and is_instance_valid(spring_target)
+	spring_steps=int(data.spring_steps)
+	pickups=data.pickups.duplicate(true)
+	set_screen("play")
+
+func build_ui() -> void:
+	if is_instance_valid(ui):
+		remove_child(ui)
+		ui.queue_free()
+	buttons.clear()
+	ui = Control.new()
+	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.size = Vector2(W,view_h)
+	add_child(ui)
+	if desktop_hosted: return
+	var safe := get_safe_offsets()
+	match state:
+		"home":
+			skin_button("Play","PLAY",ref_box(62,1188,794,208),func(): set_screen("modes"))
+			skin_button("Settings","SETTINGS",ref_box(221,1495,501,110),func(): set_screen("settings"))
+		"modes":
+			button("Back","‹",23,28,52,48,action_home,false,28)
+			for i in MODE_NAMES.size():
+				skin_button("Mode"+str(i),MODE_NAMES[i],Rect2(36,205+float(i)*133,378,113),enter_mode.bind(i))
+		"continue":
+			button("Back","‹",23,28,52,48,func():set_screen("modes"),false,28)
+			button("Continue","CONTINUE",55,445,340,66,resume_saved_run,true,24)
+			button("NewGame","NEW GAME",55,528,340,58,start_run,false,22)
+			button("Cancel","Back to modes",96,615,258,45,func():set_screen("modes"),false,17)
+		"settings":
+			skin_button("Back","Back",ref_box(28,36,141,139),action_home)
+			for i in range(opts.size()):
+				var key:String = opts.keys()[i]
+				var b := skin_button("Toggle"+str(i),"ON" if opts[key] else "OFF",ref_box(665,520+i*133,178,91),func(): pass)
+				b.tooltip_text = key + ": " + b.text
+				b.pressed.connect(toggle.bind(key,b))
+			skin_button("Done","DONE",ref_box(76,996,789,158),action_home)
+		"play":
+			var rect := ref_box(805,22,113,108)
+			rect.position.y += safe.x
+			skin_button("Pause","Pause",rect,func(): set_screen("pause"))
+		"pause":
+			skin_button("Resume","RESUME",ref_box(255,736,433,117),func(): set_screen("play"))
+			skin_button("Restart","RESTART",ref_box(256,886,430,110),start_run)
+			skin_button("Home","HOME",ref_box(256,1022,428,112),action_home)
+		"out":
+			if not defeat_ui_ready: return
+			skin_button("Retry","RETRY",ref_box(108,1056,726,205),start_run)
+			skin_button("Home","HOME",ref_box(207,1294,528,118),action_home)
+
+func get_safe_offsets() -> Vector2:
+	if not OS.has_feature("mobile"): return Vector2.ZERO
+	var a := DisplayServer.get_display_safe_area()
+	var h := DisplayServer.screen_get_size().y
+	if h<=0 or a.size.y<=0: return Vector2.ZERO
+	return Vector2(minf(34.0,float(a.position.y)*view_h/h),minf(34.0,float(h-a.end.y)*view_h/h))
+
+func sprite(id:String,rect:Rect2,modulate:Color=Color.WHITE) -> void:
+	if tex.get(id)!=null: draw_texture_rect(tex[id],rect,false,modulate)
+
+func draw_background(game:bool) -> void:
+	draw_rect(Rect2(0,0,W,view_h),Color("#081a28"))
+	var offset := sin(camera*0.002)*12.0 if game else 0.0
+	var tower_texture:Texture2D = tex.tower
+	var size := Vector2(W,view_h+26.0)
+	var src := tower_texture.get_size()
+	var cover := maxf(size.x/src.x,size.y/src.y)
+	var cut := size/cover
+	draw_texture_rect_region(tower_texture,Rect2(Vector2(0,-13+offset),size),Rect2((src-cut)*0.5,cut))
+	draw_rect(Rect2(0,0,W,view_h),Color(0.015,0.07,0.11,0.13 if game else 0.22))
+	for i in 28:
+		var x := fposmod(i*89.27+sin(clock*0.31+i)*14.0,W)
+		var y := fposmod(i*137.45-clock*(9.0+float(i%6))+offset,view_h)
+		var a := (0.22+0.18*sin(clock*2+i))*0.7
+		draw_circle(Vector2(x,y),1.2+float(i%4)*0.37,Color(1.0,0.73,0.32,a))
+
+func render_platform(a:Node2D) -> void:
+	var y := a.position.y-camera
+	if a.broken or y<-110 or y>view_h+45: return
+	var wobble := sin(run_time*90.0)*2.5 if a.warning>=0.0 else 0.0
+	var r := Rect2(a.position.x-a.width/2.0+wobble,y-4,a.width,clampf(a.width*0.58,35,100))
+	if not a.sprite_only:
+		sprite("stone" if a.position.x<W*0.5 else "stone-right",r,Color(1,0.73,0.55) if a.warning>=0 else Color.WHITE)
+	if a.kind=="crack":
+		var color := Color("#f09758") if a.warning>=0.0 else Color("#7c4c33")
+		draw_polyline(PackedVector2Array([r.position+Vector2(r.size.x*0.55,2),r.position+Vector2(r.size.x*0.48,11),r.position+Vector2(r.size.x*0.54,16),r.position+Vector2(r.size.x*0.42,27)]),color,2.0,true)
+	if a.kind == "spring":
+		var sy := 30.0 - (13.0*sin(clampf(spring/0.13,0.0,1.0)*PI) if a==ground and spring>0 else 0.0)
+		sprite("spring",Rect2(a.position.x-33,y-sy+4,66,sy))
+
+func render_hazards() -> void:
+	for a in hazards:
+		var pt:Vector2 = a.hit_point(run_time)
+		if pt.y-camera< -145 or pt.y-camera>view_h+110: continue
+		if a.kind=="spikes":
+			sprite("spikes",Rect2(pt.x-28,pt.y-camera-15,56,28))
+		else:
+			var pivot:Vector2 = a.position-Vector2(0,camera)
+			panel(Rect2(pivot.x-23,pivot.y-7,46,14),Color("#64452c"),Color("#b1814a"),5)
+			draw_set_transform(pivot,a.angle_at(run_time),Vector2.ONE)
+			draw_line(Vector2(0,2),Vector2(0,32),Color("#ae7745"),6.0,true)
+			sprite("bell",Rect2(-36,28,72,119))
+			draw_set_transform(Vector2.ZERO)
+
+func render_water(y:float,phase:float) -> void:
+	if y>=view_h+5: return
+	var verts := PackedVector2Array()
+	for x in range(0,461,10):
+		verts.append(Vector2(x,minf(view_h-0.25,y+sin(x*0.045+phase*2.5)*3.0+sin(x*0.028-phase)*3.0)))
+	verts.append(Vector2(460,view_h+1))
+	verts.append(Vector2(0,view_h+1))
+	draw_colored_polygon(verts,Color(0.03,0.26,0.30,0.79))
+	for x in range(0,450,10):
+		draw_line(verts[x/10],verts[x/10+1],Color("#6fb8ad"),1.3,true)
+	for i in 49:
+		var yy := y+9+fposmod(i*17.0+sin(i*4.0+phase)*3.0,150.0)
+		var xx := fposmod(i*49.23+phase*9.0,W)
+		draw_line(Vector2(xx,yy),Vector2(xx+10.0+(i%8)*4,yy),Color(0.22,0.69,0.69,0.10+float(5-i%6)*0.031),1.3,true)
+
+func sample_floor_edge(art:Texture2D) -> PackedFloat32Array:
+	var bitmap := art.get_image()
+	if bitmap.is_compressed(): bitmap.decompress()
+	var profile := PackedFloat32Array()
+	for slice in 64:
+		var px := roundi(float(slice)/63*(bitmap.get_width()-1))
+		var row := 0
+		while row < bitmap.get_height()/3:
+			if bitmap.get_pixel(px,row).a > 0.72 and bitmap.get_pixel(px,row+3).a > 0.72:
+				break
+			row+=1
+		profile.append(float(row)/bitmap.get_height())
+	return profile
+
+func idle_floor_offset() -> float:
+	if ground==null or ground.kind=="spring": return 0.0
+	var key := "stone" if ground.position.x<W*0.5 else "stone-right"
+	var prof:PackedFloat32Array = floor_edges.get(key,PackedFloat32Array())
+	if prof.is_empty(): return 0.0
+	var relative := clampf((p.x-ground.position.x)/ground.width+0.5,0.0,1.0)*float(prof.size()-1)
+	var low := floori(relative)
+	var high := mini(low+1,prof.size()-1)
+	var top := lerpf(prof[low],prof[high],relative-float(low))
+	# Contact matches the texture's actual mossy lip, not the sprite bounds.
+	return clampf(-4.0+top*clampf(ground.width*0.58,35.0,100.0)+1.4,-2.0,13.0)
+
+func lantern_clip() -> String:
+	if state=="out": return "defeat"
+	if ground==null: return "jump"
+	return "idle"
+
+func hurt_pose() -> float:
+	var age := LanternAnimator.DAMAGE_LENGTH-hurt_left
+	return smoothstep(0.0,0.044,age)*(1.0-smoothstep(0.09,LanternAnimator.DAMAGE_LENGTH,age)) if hurt_left>0.0 else 0.0
+
+func render_lantern(at:Vector2) -> void:
+	var clip := lantern_clip()
+	var defeated := clip=="defeat"
+	var flying := clip=="jump"
+	var t := defeat_time if defeated else (airborne_time if flying else run_time)
+	var fade := smoothstep(0.08,0.53,t) if defeated else 0.0
+	var rotation := clampf(v.x*0.00043,-0.23,0.23) if flying else 0.0
+	var stretch := squash
+	var where := at
+	var tint := Color.WHITE
+	var hurt := hurt_pose()
+	if clip=="idle":
+		where.y += idle_floor_offset()
+		stretch += 0.24*aim_load + 0.024*sin(run_time*TAU/LanternAnimator.IDLE_LENGTH)
+		var landing_phase := 1.0-landing_left/LANDING_LENGTH
+		stretch -= 0.11*sin(PI*smoothstep(0.14,0.94,landing_phase))
+		stretch += 0.17*hurt
+	if flying:
+		# Rising, apex, falling: blend through vertical speed, not a hard flip at zero.
+		var falling := smoothstep(-150.0,215.0,v.y)
+		stretch += -0.12*(1.0-smoothstep(0.0,0.21,airborne_time))+0.08*(1.0-absf(2.0*falling-1.0))
+		rotation += lerpf(-0.23,0.23,falling)*facing - 0.29*hurt*facing
+		where.x += hurt*facing*5.0
+		if flash>0.0 and not boost: tint = tint.lerp(Color("#ffe0a1"),flash)
+	if defeated:
+		# A short recoil reads before the flame gutters and the lantern tips over.
+		var recoil := sin(PI*smoothstep(0.0,0.23,t))
+		var tumble := smoothstep(0.12,0.79,t)
+		rotation = facing*(-0.31*recoil+1.43*tumble)
+		where += Vector2(facing*(25.0*tumble-5.5*recoil), (34.0 if defeat_flood else 15.0)*tumble-12.0*recoil)
+		stretch = 0.18*recoil+0.07*sin(tumble*PI)
+		tint = Color.WHITE.lerp(Color("#475468"),fade)
+		tint.a = 1.0-smoothstep(0.49,LanternAnimator.DEFEAT_BODY_END,t)*(0.93 if defeat_flood else 0.55)
+	elif hurt_left>0.0:
+		tint = tint.lerp(Color("#ff8059"),sqrt(hurt)*0.72)
+	elif inv>0 and int(inv*16)%2==0:
+		tint.a=0.78
+	var flicker := 1.0-hurt*(0.55+0.20*sin(hurt_left*91.0))
+	var r := (110.0+5.0*sin(t*11.0)+flash*31.0)*(1.0-fade*0.6)
+	if fade<0.99:
+		sprite("glow",Rect2(where-Vector2(r*0.45,r*0.61),Vector2(r,r)),Color(1,0.77-0.25*hurt,0.45,(0.83+flash*0.68)*(1.0-fade)*flicker))
+	rig.draw_pose(self,where,0.94,facing,rotation,stretch,clip,t,tint,hurt)
+	if hurt>0.0:
+		var age := LanternAnimator.DAMAGE_LENGTH-hurt_left
+		for i in 6:
+			var angle := float(i)*TAU/6.0 + 0.26
+			var spark := at+Vector2(0,-18)+Vector2.from_angle(angle)*(20.0+age*(83.0+7.0*float(i)))
+			draw_circle(spark,1.8+0.8*float(i%2),Color(1.0,0.57,0.25,hurt*0.87))
+	if defeated:
+		for i in 6:
+			var age := t-float(i)*0.057-0.10
+			if age<=0.0 or age>=0.66: continue
+			var steam := at+Vector2(sin(age*8.9+float(i))*age*17.0,-28.0-age*55.0)
+			draw_circle(steam,2.2+age*9.0,Color(0.55,0.74,0.76,0.31*(1.0-age/0.66)))
+		if defeat_flood and t<0.9:
+			var waterline := water-camera
+			draw_arc(Vector2(at.x,waterline),6.0+46.0*t,0,TAU,40,Color(0.57,0.9,0.9,0.48*(1.0-t/0.9)),1.8,true)
+
+func draw_game() -> void:
+	draw_background(true)
+	for a in platforms: render_platform(a)
+	render_hazards()
+	for item in pickups:
+		if item.taken: continue
+		var at:Vector2 = item.p-Vector2(0,camera)+Vector2(0,sin(run_time*3.6+item.p.x)*4.0)
+		if at.y<-40 or at.y>view_h+30: continue
+		sprite("glow",Rect2(at-Vector2(28,28),Vector2(56,56)),Color(0.4,1,0.85,0.6) if item.kind=="oil" else Color(1,0.85,0.4,0.6))
+		sprite(item.kind,Rect2(at-Vector2(16,16),Vector2(32,32)))
+	render_water(water-camera,run_time)
+	var at := p-Vector2(0,camera)
+	if state!="out" or defeat_time<LanternAnimator.DEFEAT_BODY_END:
+		render_lantern(at)
+	for e in particles:
+		var c:Color = e.color
+		c.a = clampf(e.life*3.0,0.0,1.0)
+		draw_circle(e.p-Vector2(0,camera),e.size,c)
+	if finger_age<0.30 and state=="play":
+		var f := smoothstep(0.0,0.30,finger_age)
+		draw_arc(finger_point,12.0+f*23.0,0,TAU,32,Color(0.58,0.93,0.88,0.54*(1.0-f)),2.0,true)
+	if aim and ground!=null and (cursor_point-down).length()>=12.0:
+		var power := clampf((cursor_point-down).length()/125.0,0.0,1.0)
+		draw_arc(down,21.0,-PI*0.5,TAU*power-PI*0.5,32,TEAL,2.3,true)
+		refresh_aim(velocity(cursor_point-down))
+		for i in aim_points.size():
+			draw_circle(aim_points[i]-Vector2(0,camera),maxf(1.5,3.2-float(i)*0.038),Color(1,0.9,0.61,maxf(0.35,1.0-float(i)*0.018)))
+		if aim_landing!=Vector2.INF:
+			var ring := aim_landing+Vector2(0,R-camera)
+			draw_arc(ring,9.0+1.5*sin(clock*8.0),0,TAU,22,TEAL,2.2,true)
+	if is_instance_valid(spring_target):
+		var marker := spring_target.position-Vector2(0,camera+11)
+		if marker.y>78.0 and marker.y<view_h-105.0:
+			draw_line(marker-Vector2(28,0),marker+Vector2(28,0),TEAL,3.0,true)
+	if not desktop_hosted: render_reference_hud()
+	if state=="play" and not desktop_hosted:
+		var bottom := view_h-H-get_safe_offsets().y
+		if peak<4 and ground!=null and spring<=0.0:
+			var hint_y := clampf(at.y-122.0,110.0,view_h-157.0)
+			panel(Rect2(44,hint_y,160,38),Color("#111827"),Color("#f5ce7d"),17)
+			label_center("RELEASE TO JUMP" if aim_load>0.05 else "DRAG TO AIM",hint_y+26,15 if aim_load>0.05 else 17,GOLD,font,124)
+		elif ground==null and boost and not boost_seen and not aim and peak>0 and not spring_flight:
+			panel(Rect2(126,656+bottom,198,34),Color("#163245"),Color("#d3aa66"),11)
+			label_center("Tap in air to boost",679+bottom,16,GOLD,sans)
+
+func divider(y:float) -> void:
+	draw_line(Vector2(92,y),Vector2(200,y),Color("#be8a4d"),1.5,true)
+	draw_line(Vector2(250,y),Vector2(358,y),Color("#be8a4d"),1.5,true)
+	draw_colored_polygon(PackedVector2Array([Vector2(225,y-8),Vector2(234,y),Vector2(225,y+8),Vector2(216,y)]),GOLD)
+
+func render_reference_hud() -> void:
+	var safe := get_safe_offsets()
+	draw_set_transform(Vector2(0,safe.x))
+	sprite("ref_left-badge",ref_box(18,31,302,92))
+	sprite("ref_star-badge",ref_box(379,30,239,92))
+	sprite("ref_pause-badge",ref_box(805,23,111,111))
+	draw_rect(ref_box(92,46,165,56),Color("#171d28"))
+	draw_rect(ref_box(516,46,75,59),Color("#181e2a"))
+	label_center("%d m" % roundi(score_visual),46,29,GOLD,font,83)
+	label_center(str(stars),46,28+roundi(star_pulse*3.0),GOLD,font,263)
+	panel(Rect2(19,67,97,24),Color("#122839"),Color("#ac8658"),10)
+	label_center(MODE_NAMES[difficulty].to_upper(),84,12,GOLD,sans,67)
+	draw_set_transform(Vector2(0,view_h-H-safe.y))
+	sprite("ref_boost-badge",ref_box(206,1521,523,119))
+	if spring_flight or spring_steps>0:
+		draw_rect(ref_box(354,1556,344,54),Color("#112d37"))
+		label_center("SPRING +%d" % spring_steps,761,24,TEAL,font,251)
+	elif not boost:
+		draw_rect(ref_box(354,1556,344,54),Color("#112d37"))
+		label_center("BOOST USED",761,24,Color("#dec192"),font,251)
+	draw_set_transform(Vector2.ZERO)
+
+func render_reference_menus() -> void:
+	var blend := smoothstep(LanternAnimator.DEFEAT_LENGTH-0.28,LanternAnimator.DEFEAT_LENGTH,defeat_time)
+	if state=="pause": draw_rect(Rect2(0,0,W,view_h),Color(0.025,0.067,0.10,0.50*pause_motion()))
+	if state=="out" and blend>0.0:
+		draw_rect(Rect2(0,0,W,view_h),Color(0.015,0.055,0.08,0.65*blend))
+	draw_set_transform(Vector2.ZERO,0.0,menu_scale())
+	match state:
+		"home":
+			sprite("ref_home",Rect2(0,0,W,H))
+			sprite("glow",Rect2(131,287,123,123),Color(1,0.66,0.24,0.12+0.05*sin(clock*5.5)))
+			for i in 12:
+				var t := fposmod(clock*(0.24+float(i%4)*0.067)+float(i)*0.125,1.0)
+				var at := Vector2(198+sin(float(i)*4.0+t*4)*47,416-t*110)
+				draw_circle(at,1.2+float(i%3)*0.36,Color(1,0.83,0.37,sin(t*PI)*0.53))
+			sprite("ref_home-fill",ref_box(218,1415,516,58))
+			label_center("BEST HEIGHT  %d m" % best,696,23,GOLD,font)
+		"modes":
+			label_center("CHOOSE YOUR",109,29,GOLD,font)
+			label_center("CHALLENGE",145,40,GOLD,font)
+			label_center("Water rises at a different speed",176,13,Color("#afc6cd"),sans)
+			var colors := [Color("#8edbc2"),Color("#edc281"),Color("#f19e83")]
+			var descriptions := ["More time · Gentle water rise","A balanced climbing challenge","Short head start · Fast water rise"]
+			for i in MODE_NAMES.size():
+				var y:=205.0+float(i)*133.0
+				panel(Rect2(36,y,378,113),Color("#102b3e"),colors[i].darkened(0.30),16)
+				draw_circle(Vector2(72,y+37),23.0,colors[i].darkened(0.63))
+				for n in range(1,i+2):
+					draw_rect(Rect2(61+float(n-1)*7,y+44-float(n)*5,5,float(n)*5),colors[i])
+				label_center(MODE_NAMES[i],y+39,25,GOLD,font,214)
+				label_center(descriptions[i],y+65,12,Color("#c1d3d9"),sans,214)
+				var summary := "%d m  ·  Saved run" % int(saved_runs[i].peak) if saved_runs.has(i) else "No saved run"
+				label_center(summary,y+89,13,colors[i],sans,214)
+				label_center("›",y+67,30,GOLD,font,386)
+			label_center("Progress is saved separately for each mode.",660,12,Color("#b1c7d2"),sans)
+		"continue":
+			var data:Dictionary = saved_runs.get(difficulty,{})
+			label_center(MODE_NAMES[difficulty].to_upper()+" MODE",174,35,GOLD,font)
+			panel(Rect2(36,223,378,170),Color("#102b3e"),Color("#cba76a"),18)
+			label_center("RESUME YOUR CLIMB",263,21,GOLD,font)
+			label_center("%d m" % int(data.get("peak",0)),323,41,GOLD,font)
+			label_center("%d stars  ·  Floor %d" % [int(data.get("stars",0)),int(data.get("tier",0))],356,15,Color("#a9d5d7"),sans)
+			label_center("New Game replaces this mode’s saved run.",415,12,Color("#e3c590"),sans)
+		"settings":
+			sprite("ref_settings",Rect2(0,0,W,H))
+			for i in range(opts.size()):
+				var key:String = opts.keys()[i]
+				var t:float = switch_motion.get(key,1.0 if opts[key] else 0.0)
+				var area := ref_box(657,522+i*133,188,87)
+				panel(area.grow(2.0),Color("#0b202f"),Color("#805c36"),17)
+				panel(area.grow(-4.0),Color("#26313a").lerp(Color("#88612c"),t),Color("#d9b279"),14)
+				var knob := Vector2(lerpf(area.position.x+17.0,area.end.x-17.0,t),area.get_center().y)
+				draw_circle(knob,12.8,Color("#361f12"))
+				draw_circle(knob-Vector2(0,1),11.3,Color("#e8c68a"))
+				label_center("ON" if opts[key] else "OFF",area.get_center().y+5,12,GOLD,sans,area.position.x+(22.0 if opts[key] else 65.0))
+		"pause":
+			var amount := 0.94+0.06*pause_motion()
+			var offset := Vector2(W,view_h)*0.5*(1.0-amount)+Vector2(0,(1.0-pause_motion())*14.0)
+			draw_set_transform(offset,0.0,menu_scale()*amount)
+			sprite("ref_pause-panel",ref_box(214,446,512,767))
+		"out":
+			if blend>0:
+				sprite("ref_out",Rect2(0,0,W,H),Color(1,1,1,blend))
+			if defeat_ui_ready:
+				sprite("ref_out-fill",ref_box(550,835,166,58))
+				sprite("ref_out-fill",ref_box(513,936,153,65))
+				label_center("%d m" % peak,423,26,GOLD,font,296)
+				label_center(str(stars),475,26,GOLD,font,287)
+				label_center(("NEW BEST" if new_best else "BEST")+"   %d m" % best,685,12,GOLD,sans)
+
+func _draw() -> void:
+	if tex.is_empty() or font==null: return
+	if state in ["home","settings","modes","continue"]: draw_background(false)
+	if state in ["play","pause","out"]:
+		draw_game()
+	if state!="play" and not desktop_hosted:
+		render_reference_menus()
+		draw_set_transform(Vector2.ZERO)
+	if feedback_age<0.27 and feedback_rect.has_area():
+		var t := smoothstep(0.0,0.27,feedback_age)
+		var ring := feedback_rect.grow(t*6.0)
+		draw_style_box(style(Color(0,0,0,0),Color(1.0,0.82,0.45,0.72*(1.0-t)),14,2),ring)
+	if screen_age<0.23 and state!="pause" and state!="out" and previous_screen!="pause":
+		draw_rect(Rect2(0,0,W,view_h),Color(0.016,0.052,0.08,0.78*(1.0-smoothstep(0.0,0.23,screen_age))))

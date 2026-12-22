@@ -1,0 +1,30 @@
+config_version=5
+[application]
+config/name="Bell Tower Bounce"
+run/main_scene="res://scenes/Launcher.tscn"
+boot_splash/minimum_display_time=1000
+config/features=PackedStringArray("4.3", "GL Compatibility")
+config/auto_accept_quit=true
+config/quit_on_go_back=false
+config/icon="res://art/lantern.svg"
+[display]
+window/size/viewport_width=450
+window/size/viewport_height=800
+window/size/window_width_override=450
+window/size/window_height_override=800
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep_width"
+window/handheld/orientation=1
+[physics]
+common/physics_ticks_per_second=120
+[input_devices]
+pointing/emulate_touch_from_mouse=false
+pointing/emulate_mouse_from_touch=true
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+environment/defaults/default_clear_color=Color(0.025,0.08,0.13,1)
+
+
+textures/vram_compression/import_etc2_astc=true
