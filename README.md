@@ -4,14 +4,16 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 
 ## Downloads
 
-[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Windows v1.1.0 is published. All three Android processor variants are compiled but are awaiting release signing. Release files are published after export and verification.
+[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.1.0 is available for all four platforms below. Android requires Android 7.0 or newer.
 
 | Platform | Recommended build |
 |---|---|
-| Android (most modern phones) | ARM64 / arm64-v8a |
-| Android (older 32-bit phones) | ARMv7 / armeabi-v7a |
-| Android (compatible Intel/AMD devices and emulators) | x86_64 |
+| Android (most modern phones) | [Download ARM64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-arm64.apk) |
+| Android (older 32-bit phones) | [Download ARMv7 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-armv7.apk) |
+| Android (compatible Intel/AMD devices and emulators) | [Download x86_64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-x86_64.apk) |
 | Windows 10/11 (64-bit) | [Download v1.1.0 EXE](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Windows-x64.exe) |
+
+**Android test-build migration:** The public release uses a new release signing certificate. Uninstall the earlier private test APK before installation; game progress may be reset. All three new APKs share the same certificate.
 
 ## Features
 
