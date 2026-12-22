@@ -1,7 +1,7 @@
 extends Node
 
 func _ready() -> void:
-	var desktop := OS.has_feature("desktop") and DisplayServer.get_name() != "headless" and not "--mobile-preview" in OS.get_cmdline_user_args()
+	var desktop := OS.get_name() in ["Windows","macOS","Linux","FreeBSD","NetBSD","OpenBSD","BSD"] and DisplayServer.get_name() != "headless" and not "--mobile-preview" in OS.get_cmdline_user_args()
 	if desktop:
 		var win := get_window()
 		win.content_scale_size = Vector2i(1280,720)
