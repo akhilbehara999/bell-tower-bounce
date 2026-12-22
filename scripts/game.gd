@@ -18,8 +18,79 @@ const WATER_MODES := [
 	Vector4(5.0,39.0,101.0,195.0)
 ]
 const FOOT_REACH := 17.0
+const TAP_MAX_TIME := 0.18
+const POINTER_DRAG_DISTANCE := 12.0
+const AIM_TUTORIAL_PEAK := 4
+const AIM_PREVIEW_DIVISOR := 3.0
+const HIT_SHAKE_DISTANCE := 5.0
+const HIT_SHAKE_DURATION := 0.2
+const HIT_SHAKE_FREQUENCY := 24.0
+const HIT_FREEZE_DURATION := 0.06
+const PERFECT_DISTANCE := 12.0
+const PERFECT_DURATION := 0.6
+const PERFECT_TEXT_RISE := 42.0
+const PERFECT_TEXT_OFFSET := 40.0
+const PERFECT_TEXT_SIZE := 22
+const PERFECT_PARTICLE_COUNT := 6
+const PERFECT_PARTICLE_SPREAD := 44.0
+const PERFECT_PARTICLE_RISE := 34.0
+const PERFECT_PARTICLE_SIZE := 2.4
+const MOVING_FLOORS := [3,7,10,13,16,19,22,25,28]
+const MOVING_FIRST_AMPLITUDE := 18.0
+const MOVING_MAX_AMPLITUDE := 43.0
+const MOVING_FIRST_PERIOD := 5.0
+const MOVING_FAST_PERIOD := 3.8
+const MOVING_FIRST_WIDTH := 180.0
+const MOVING_TRACK_COLOR := Color("#7aa6a8")
+const TRAJECTORY_STEP := 1.0/120.0
+const WIND_FLOORS := [3,7,11,15,19,23,27]
+const WIND_FIRST_FORCE := 65.0
+const WIND_MAX_FORCE := 205.0
+const WIND_FIRST_HEIGHT := 72.0
+const WIND_MAX_HEIGHT := 112.0
+const WIND_PARTICLES := 13
+const WIND_PARTICLE_SPEED := 52.0
+const WIND_COLOR := Color(0.52,0.88,0.91,0.64)
+const BAT_FLOORS := [4,8,12,16,20,24,28]
+const BAT_TRIGGER_RANGE := 290.0
+const BAT_FIRST_SPEED := 64.0
+const BAT_MAX_SPEED := 112.0
+const BAT_FIRST_WARNING := 1.65
+const BAT_MIN_WARNING := 1.05
+const BAT_FIRST_REST := 3.5
+const BAT_MIN_REST := 2.3
+const BAT_MARGIN := 32.0
+const BAT_HEIGHT_OFFSET := 62.0
+const BAT_BOB := 9.0
+const BAT_BOB_FREQUENCY := 0.8
+const BAT_HIT_RADIUS := 27.0
+const BAT_KNOCK := 225.0
+const BAT_LIFT := -245.0
+const BAT_INVULNERABILITY := 0.95
+const BAT_WARNING_COLOR := Color("#ffcc81")
+const BAT_BODY_COLOR := Color("#151c32")
+const BAT_WING_EDGE := Color("#647e92")
 const LanternAnimator = preload("res://scripts/lantern_animator.gd")
 const SAVE := "user://bell_tower.cfg"
+# Campaign data is deliberately separate from endless save slots and scores.
+const LEVEL_SAVE := "user://bell_tower_levels.cfg"
+const LEVEL_FLOORS := 30
+const LEVEL_COUNT := 3
+const LEVEL_SEEDS := [194731, 867539, 503891]
+const LEVEL_NAMES := ["THE LOWER TOWER","THE OLD BELFRY","THE SUMMIT"]
+const LEVEL_MECHANICS := ["MOVING PLATFORMS","WIND ZONES","BAT ENCOUNTERS"]
+var active_level := 0 # 0 = endless, 1–3 = campaign.
+var level_unlocked := 1
+var level_records := {}
+var level_stones: Array[Node2D] = [] # floor index -> primary ledge (0–30).
+const StarWallet = preload("res://scripts/star_wallet.gd")
+var wallet = StarWallet.new()
+var wallet_run_id := ""
+var run_claims_counted := {}
+var combo := 0
+var skin_notice := ""
+var star_wallet: int:
+	get: return wallet.balance
 var tex := {}
 var font: Font
 var sans: Font
@@ -47,6 +118,9 @@ var spring_rng := RandomNumberGenerator.new()
 var difficulty := 0
 var view_h := H
 var aim_cache_key := Vector4.INF
+var aim_cache_time := -INF
+var wind_zones: Array[Dictionary] = []
+var level_bats: Array[Dictionary] = []
 var aim_points := PackedVector2Array()
 var aim_landing := Vector2.INF
 var clock := 0.0
@@ -74,7 +148,18 @@ var particles: Array = []
 var aim := false
 var pointer := -99
 var down := Vector2.ZERO
-var cursor_point := Vector2.ZERO
+var pointer_started_usec := 0
+var pointer_travel := 0.0
+var air_pointer := false
+var cursor_point := Vector2.ZERO:
+	set(value):
+		cursor_point = value
+		if pointer != -99:
+			pointer_travel = maxf(pointer_travel,down.distance_to(value))
+var shake_left := 0.0
+var hit_freeze_left := 0.0
+var perfect_left := 0.0
+var perfect_at := Vector2.ZERO
 var ui: Control
 var buttons := {}
 var opts := {"Music":true, "Sound Effects":true, "Haptics":false}
@@ -123,6 +208,8 @@ func _ready() -> void:
 	music.volume_db = -9.0
 	add_child(music)
 	read_save()
+	read_level_progress()
+	wallet.load_state()
 	load_run_slots()
 	for key in opts: switch_motion[key] = 1.0 if opts[key] else 0.0
 	spring_rng.randomize()
@@ -145,6 +232,60 @@ func save() -> void:
 	for key in opts: cfg.set_value("settings",key,opts[key])
 	cfg.set_value("settings","difficulty",difficulty)
 	cfg.save(SAVE)
+
+func read_level_progress() -> void:
+	level_unlocked = 1
+	level_records.clear()
+	var cfg := ConfigFile.new()
+	if cfg.load(LEVEL_SAVE)!=OK: return
+	level_unlocked = clampi(int(cfg.get_value("campaign","unlocked",1)),1,LEVEL_COUNT)
+	for n in range(1,LEVEL_COUNT+1):
+		var record:Variant = cfg.get_value("campaign","level_%d"%n,{})
+		if record is Dictionary and record.get("completed",false):
+			level_records[n] = {"completed":true,"best_time":maxf(0.0,float(record.get("best_time",0.0))),"best_stars":maxi(0,int(record.get("best_stars",0)))}
+
+func save_level_progress() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("campaign","unlocked",level_unlocked)
+	for n in level_records:
+		cfg.set_value("campaign","level_%d"%n,level_records[n])
+	if cfg.save(LEVEL_SAVE+".tmp")==OK:
+		DirAccess.rename_absolute(ProjectSettings.globalize_path(LEVEL_SAVE+".tmp"),ProjectSettings.globalize_path(LEVEL_SAVE))
+
+func level_time_text(seconds:float) -> String:
+	var tenths := maxi(0,roundi(seconds*10.0))
+	return "%02d:%02d.%d" % [floori(tenths/600.0),floori(tenths/10.0)%60,tenths%10]
+
+func level_record_text(level:int) -> String:
+	if not level_records.has(level): return "No clear yet" if level<=level_unlocked else "Complete previous level"
+	var record:Dictionary = level_records[level]
+	return "Best %s  ·  %d stars"%[level_time_text(float(record.best_time)),int(record.best_stars)]
+
+func start_level(level:int) -> void:
+	if level<1 or level>LEVEL_COUNT or level>level_unlocked: return
+	active_level = level
+	start_run()
+
+func select_level_difficulty(mode:int) -> void:
+	choose_difficulty(mode)
+	build_ui()
+
+func complete_level() -> void:
+	if active_level<=0 or state!="play" or tier!=LEVEL_FLOORS or ground==null: return
+	var previous:Dictionary = level_records.get(active_level,{})
+	var prior_time:float = float(previous.get("best_time",0.0))
+	level_records[active_level] = {
+		"completed":true,
+		"best_time":run_time if prior_time<=0.0 else minf(run_time,prior_time),
+		"best_stars":maxi(stars,int(previous.get("best_stars",0)))
+	}
+	level_unlocked = maxi(level_unlocked,mini(LEVEL_COUNT,active_level+1))
+	save_level_progress()
+	camera = minf(camera,p.y-view_h*0.655)
+	fx(p-Vector2(0,56),GOLD,30,2.4)
+	sound("bell")
+	buzz(42)
+	set_screen("level_complete")
 
 func apply_music() -> void:
 	if opts.Music and not music.playing: music.play()
@@ -188,16 +329,39 @@ func set_screen(screen:String) -> void:
 	if state in ["play","pause"] and screen in ["home","pause"]:
 		persist_run()
 		if screen=="home": finish_record()
-	aim = false
-	pointer = -99
+	cancel_pointer()
+	if screen=="play": reset_action_effects()
+	if screen in ["home","levels","modes","continue"]: active_level=0
 	state = screen
+	if state == "skins": skin_notice = "Earn stars while climbing."
 	if state == "out":
 		defeat_time = 0.0
 		defeat_ui_ready = false
 	build_ui()
 
+func begin_wallet_run() -> void:
+	wallet_run_id = wallet.fresh_run_id()
+	run_claims_counted.clear()
+	combo = 0
+
+func skin_tint(id:String="") -> Color:
+	return StarWallet.TINTS.get(wallet.selected if id.is_empty() else id,Color.WHITE)
+
+func skin_glow(id:String="") -> Color:
+	return StarWallet.GLOWS.get(wallet.selected if id.is_empty() else id,Color(1,0.77,0.45))
+
+func skin_action_label(id:String) -> String:
+	if wallet.selected==id: return "EQUIPPED"
+	if id in wallet.owned: return "EQUIP"
+	return "BUY  ·  %d" % int(StarWallet.PRICES[id])
+
+func choose_skin(id:String) -> void:
+	skin_notice = wallet.choose(id)
+	build_ui()
+
 func start_run() -> void:
 	if state in ["play","pause"]: finish_record()
+	begin_wallet_run()
 	if run_seed < 0: rng.randomize()
 	else: rng.seed = run_seed
 	p = Vector2(START_X,START_Y-R)
@@ -234,6 +398,16 @@ func start_run() -> void:
 	hazards.clear()
 	pickups.clear()
 	particles.clear()
+	level_stones.clear()
+	wind_zones.clear()
+	level_bats.clear()
+	if active_level>0:
+		generate_level()
+		configure_moving_platforms()
+		configure_wind_zones()
+		configure_level_bats()
+		set_screen("play")
+		return
 	ground = platform(96,0,192,"stone")
 	platform(377,1,145,"stone")
 	platform(98,2,192,"stone")
@@ -249,6 +423,38 @@ func start_run() -> void:
 	set_screen("play")
 	persist_run()
 
+# All primary ledges exist from the start, and the finite layout uses a
+# dedicated seed, independent of particles, pickups, inputs and frame rate.
+func generate_level() -> void:
+	var layout_rng := RandomNumberGenerator.new()
+	layout_rng.seed = LEVEL_SEEDS[active_level-1]
+	spring_rng.seed = LEVEL_SEEDS[active_level-1]+761
+	ground = platform(96,0,192,"stone")
+	level_stones.append(ground)
+	route_x = ground.position.x
+	for t in range(1,LEVEL_FLOORS):
+		var side := 1.0 if route_x<W/2.0 else -1.0
+		var spread := layout_rng.randf_range(105.0,164.0)+float(active_level-1)*11.0
+		var x := clampf(route_x+side*spread,76.0,374.0)
+		# Leave enough space for a bonus spring just below the terminal floor.
+		if t==LEVEL_FLOORS-1: x = 356.0 if side>0 else 94.0
+		if not normal_route(x-route_x,TIER): x=clampf(route_x+side*112.0,76.0,374.0)
+		var width:float = [152.0,132.0,114.0][active_level-1]+layout_rng.randf_range(-5.0,5.0)
+		var ledge := platform(x,t,width,"stone")
+		level_stones.append(ledge)
+		pickups.append({"p":Vector2(x,y_for(t)-43.0),"kind":"star","taken":false})
+		var other := W-x
+		if t in [4,8,13,18,23,27,29] and absf(other-x)>150.0:
+			platform(other,t,66.0,"spring")
+			pickups.append({"p":Vector2(other,y_for(t)-65.0),"kind":"star","taken":false})
+		# A dangerous side ledge is optional; the primary path always remains solid.
+		elif active_level>=2 and t%5==0 and absf(other-x)>150.0:
+			platform(other,t,70.0,"crack")
+			make_hazard(other,y_for(t)-12.0,"spikes",0.0)
+		route_x=x
+	level_stones.append(platform(W*0.5,LEVEL_FLOORS,W-40.0,"stone"))
+	next_tier=LEVEL_FLOORS+1
+
 func y_for(t:int) -> float:
 	return START_Y-TIER*t
 
@@ -259,7 +465,84 @@ func platform(x:float,t:int,width:float,kind:String) -> Node2D:
 	platforms.append(node)
 	return node
 
+# Introduce a wide, slow moving ledge on floor 3, then gradually increase travel.
+func configure_moving_platforms() -> void:
+	if active_level!=1: return
+	for a in platforms:
+		if a.kind!="stone" or not MOVING_FLOORS.has(a.tier): continue
+		var difficulty_curve := float(MOVING_FLOORS.find(a.tier))/float(MOVING_FLOORS.size()-1)
+		if a.tier==MOVING_FLOORS[0]: a.width=maxf(a.width,MOVING_FIRST_WIDTH)
+		var amplitude := lerpf(MOVING_FIRST_AMPLITUDE,MOVING_MAX_AMPLITUDE,difficulty_curve)
+		var period := lerpf(MOVING_FIRST_PERIOD,MOVING_FAST_PERIOD,difficulty_curve)
+		a.set_horizontal_motion(amplitude,period,1.0 if a.tier%2==0 else -1.0,W)
+
+func update_moving_platforms() -> void:
+	if active_level!=1: return
+	for a in platforms:
+		var dx:float=a.advance_motion(run_time)
+		if a==ground: p.x+=dx
+
+# Wind occupies a band between two consecutive floors, leaving safe landings.
+func configure_wind_zones() -> void:
+	if active_level!=2: return
+	for i in WIND_FLOORS.size():
+		var floor_number:int=WIND_FLOORS[i]
+		var curve:=float(i)/float(WIND_FLOORS.size()-1)
+		var height:=lerpf(WIND_FIRST_HEIGHT,WIND_MAX_HEIGHT,curve)
+		var band_y:=y_for(floor_number+1)+(TIER-height)*0.5
+		var direction:=1.0 if i%2==0 else -1.0
+		wind_zones.append({"rect":Rect2(0.0,band_y,W,height),"force":direction*lerpf(WIND_FIRST_FORCE,WIND_MAX_FORCE,curve)})
+
+func wind_force_at(at:Vector2) -> float:
+	# Protected spring flight must remain safe in all three modes.
+	if active_level!=2 or spring_flight: return 0.0
+	for zone in wind_zones:
+		if zone.rect.has_point(at): return zone.force
+	return 0.0
+
+# Every bat first warns from the side before entering the tower. The first
+# encounter is slow, with a long warning; later bats cross more often.
+func configure_level_bats() -> void:
+	if active_level!=3: return
+	for i in BAT_FLOORS.size():
+		var curve:=float(i)/float(BAT_FLOORS.size()-1)
+		var direction:=1.0 if i%2==0 else -1.0
+		# The flight lane is above the ledge, not along its safe landing surface.
+		level_bats.append({"floor":BAT_FLOORS[i],"y":y_for(BAT_FLOORS[i])-BAT_HEIGHT_OFFSET,
+			"direction":direction,"speed":lerpf(BAT_FIRST_SPEED,BAT_MAX_SPEED,curve),
+			"warning":lerpf(BAT_FIRST_WARNING,BAT_MIN_WARNING,curve),
+			"rest":lerpf(BAT_FIRST_REST,BAT_MIN_REST,curve),"triggered_at":-1.0})
+
+func bat_state_at(bat:Dictionary,time:float) -> Dictionary:
+	if bat.triggered_at<0.0: return {"phase":"idle","p":Vector2.INF}
+	var duration:float=(W+2.0*BAT_MARGIN)/bat.speed
+	var age:=fposmod(time-float(bat.triggered_at),float(bat.warning)+duration+float(bat.rest))
+	var direction:float=bat.direction
+	if age<bat.warning:
+		return {"phase":"warning","p":Vector2(28.0 if direction>0.0 else W-28.0,bat.y)}
+	if age>=bat.warning+duration: return {"phase":"rest","p":Vector2.INF}
+	var flight_age:float=age-bat.warning
+	var x:float=(-BAT_MARGIN if direction>0.0 else W+BAT_MARGIN)+direction*bat.speed*flight_age
+	return {"phase":"flight","p":Vector2(x,bat.y+sin(flight_age*TAU*BAT_BOB_FREQUENCY)*BAT_BOB)}
+
+func update_level_bats() -> void:
+	if active_level!=3 or spring_flight or spring>0.0: return
+	for bat in level_bats:
+		if bat.triggered_at<0.0 and absf(p.y-bat.y)<=BAT_TRIGGER_RANGE: bat.triggered_at=run_time
+		var flight:=bat_state_at(bat,run_time)
+		if flight.phase!="flight" or inv>0.0: continue
+		var at:Vector2=flight.p
+		if p.distance_to(at)>=BAT_HIT_RADIUS: continue
+		inv=BAT_INVULNERABILITY
+		knock(at,BAT_KNOCK,BAT_LIFT)
+		hurt_left=LanternAnimator.DAMAGE_LENGTH
+		sound("hit")
+		buzz(32)
+		hit_feedback()
+		return
+
 func clear_old() -> void:
+	if active_level>0: return # finite route, all floors remain available for retry QA and mechanics
 	for a in platforms.duplicate():
 		if a.position.y > water+100 and a != ground and a != spring_target:
 			platforms.erase(a)
@@ -285,10 +568,12 @@ func normal_route(dx:float,dy:float) -> bool:
 	return Vector2(dx/flight,vy).length() <= 735.0
 
 func fill_tower() -> void:
+	if active_level>0: return
 	while y_for(next_tier) > camera-430.0:
 		add_tier()
 
 func add_tier() -> void:
+	if active_level>0: return
 	var t := next_tier
 	var side := 1.0 if route_x < W/2.0 else -1.0
 	var d := minf((t-4)*0.018,1.0)
@@ -316,29 +601,44 @@ func velocity(offset:Vector2) -> Vector2:
 
 func start_pointer(id:int,at:Vector2) -> void:
 	if state != "play" or spring>0.0 or pointer != -99: return
+	down = at
+	pointer_started_usec = Time.get_ticks_usec()
+	pointer_travel = 0.0
 	pointer = id
 	finger_age = 0.0
 	finger_point = at
-	if ground != null:
-		aim = true
-		down = at
-		cursor_point = at
-	else:
-		use_boost()
+	cursor_point = at
+	air_pointer = ground == null
+	aim = not air_pointer
 
-func end_pointer(id:int,at:Vector2) -> void:
-	if pointer != id: return
-	if aim and ground != null and (at-down).length() >= 12.0:
-		jump(velocity(at-down))
+func cancel_pointer() -> void:
 	aim = false
 	pointer = -99
+	air_pointer = false
+	pointer_started_usec = Time.get_ticks_usec()
+	pointer_travel = 0.0
+
+func end_pointer(id:int,at:Vector2,canceled:bool=false) -> void:
+	if pointer != id: return
+	cursor_point = at
+	if not canceled:
+		if aim and ground != null and spring<=0.0 and (at-down).length() >= POINTER_DRAG_DISTANCE:
+			jump(velocity(at-down))
+		elif air_pointer and ground == null and float(Time.get_ticks_usec()-pointer_started_usec)/1000000.0<TAP_MAX_TIME and pointer_travel<POINTER_DRAG_DISTANCE:
+			use_boost()
+	cancel_pointer()
 
 func _input(event:InputEvent) -> void:
 	if pointer == -99: return
+	# Track the whole held gesture, even when it crosses a GUI control.
+	if event is InputEventScreenDrag and event.index == pointer:
+		cursor_point = event.position
+	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and pointer == -1:
+		cursor_point = event.position
 	if event is InputEventScreenTouch and not event.pressed and event.index == pointer:
-		end_pointer(event.index,event.position if not event.canceled else down)
+		end_pointer(event.index,event.position,event.canceled)
 		get_viewport().set_input_as_handled()
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and pointer == -1:
+	if event is InputEventMouseButton and event.device != InputEvent.DEVICE_ID_EMULATION and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and pointer == -1:
 		end_pointer(-1,event.position)
 		get_viewport().set_input_as_handled()
 
@@ -347,7 +647,8 @@ func _unhandled_input(event:InputEvent) -> void:
 		if event.keycode == KEY_ESCAPE:
 			if state == "play": set_screen("pause")
 			elif state == "pause": set_screen("play")
-			elif state in ["settings","modes"]: set_screen("home")
+			elif state in ["settings","modes","levels","skins"]: set_screen("home")
+			elif state=="level_complete": set_screen("levels")
 			elif state=="continue": set_screen("modes")
 		elif event.keycode == KEY_SPACE and state == "play":
 			use_boost()
@@ -355,13 +656,13 @@ func _unhandled_input(event:InputEvent) -> void:
 	if state != "play": return
 	if event is InputEventScreenTouch:
 		if event.pressed: start_pointer(event.index,event.position)
-		else: end_pointer(event.index,event.position if not event.canceled else down)
+		else: end_pointer(event.index,event.position,event.canceled)
 	elif event is InputEventScreenDrag and pointer == event.index:
 		cursor_point = event.position
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+	elif event is InputEventMouseButton and event.device != InputEvent.DEVICE_ID_EMULATION and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed: start_pointer(-1,event.position)
 		else: end_pointer(-1,event.position)
-	elif event is InputEventMouseMotion and pointer == -1:
+	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and pointer == -1:
 		cursor_point = event.position
 
 func _notification(what:int) -> void:
@@ -370,7 +671,8 @@ func _notification(what:int) -> void:
 		finish_record()
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		if state == "play": set_screen("pause")
-		elif state in ["pause","settings","modes"]: set_screen("home")
+		elif state in ["pause","settings","modes","levels","skins"]: set_screen("home")
+		elif state=="level_complete": set_screen("levels")
 		elif state=="continue": set_screen("modes")
 	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT,NOTIFICATION_APPLICATION_PAUSED] and state == "play":
 		set_screen("pause")
@@ -399,6 +701,11 @@ func use_boost() -> void:
 func choose_spring_destination(level:int) -> Node2D:
 	spring_steps = spring_rng.randi_range(3,5)
 	var destination := level+spring_steps
+	if active_level>0:
+		# Near the summit the remaining floor count takes precedence over +3–5.
+		destination = mini(LEVEL_FLOORS,destination)
+		spring_steps = maxi(0,destination-level)
+		return level_stones[destination]
 	# Place the ordinary route before solving the trajectory, even off screen.
 	while next_tier<=destination:
 		add_tier()
@@ -413,7 +720,7 @@ func launch_spring() -> void:
 	# Apex is above the destination but below the next platform's surface.
 	var vy := -sqrt(2.0*G*(-dy+75.0))
 	var landing_t := (-vy+sqrt(vy*vy+2.0*G*dy))/G
-	var vx := (spring_target.position.x-p.x)/landing_t
+	var vx:float = (spring_target.x_at(run_time+landing_t)-p.x)/landing_t
 	spring_flight = true
 	jump(Vector2(vx,vy),true)
 
@@ -439,9 +746,21 @@ func land(a:Node2D) -> void:
 		spring_target = choose_spring_destination(a.tier)
 	else:
 		sound("land")
+		if air_pointer and pointer != -99:
+			air_pointer = false
+			aim = true
+		if not spring_arrival:
+			if absf(p.x-a.position.x)<=PERFECT_DISTANCE:
+				combo += 1
+				perfect_at = p
+				perfect_left = PERFECT_DURATION
+			else:
+				combo = 0
 	if state=="play": persist_run()
 
-func landing_hit(before:Vector2,after:Vector2,only:Node2D=null) -> Dictionary:
+func landing_hit(before:Vector2,after:Vector2,only:Node2D=null,from_time:float=-1.0,to_time:float=-1.0) -> Dictionary:
+	var step_start := run_time if from_time<0.0 else from_time
+	var step_end := run_time if to_time<0.0 else to_time
 	if after.y<=before.y: return {}
 	var hit = null
 	var earliest := 2.0
@@ -452,8 +771,9 @@ func landing_hit(before:Vector2,after:Vector2,only:Node2D=null) -> Dictionary:
 		if before.y+R>surface+0.01 or after.y+R<surface: continue
 		var ratio := clampf((surface-R-before.y)/(after.y-before.y),0.0,1.0)
 		var cross := lerpf(before.x,after.x,ratio)
-		var left:float = a.position.x-a.width*0.5
-		var right:float = a.position.x+a.width*0.5
+		var center:float = a.x_at(lerpf(step_start,step_end,ratio))
+		var left:float = center-a.width*0.5
+		var right:float = center+a.width*0.5
 		var support := minf(cross-left,right-cross)
 		if support < -FOOT_REACH: continue
 		if ratio < earliest-0.0001 or (absf(ratio-earliest)<0.0001 and support>best_support):
@@ -461,10 +781,14 @@ func landing_hit(before:Vector2,after:Vector2,only:Node2D=null) -> Dictionary:
 			best_support = support
 			hit = a
 	if hit==null: return {}
-	return {"ledge":hit,"point":Vector2(lerpf(before.x,after.x,earliest),hit.surface_y()-R)}
+	# Keep the same offset from the moving ledge for the remainder of the tick.
+	var carry:float = hit.x_at(step_end)-hit.x_at(lerpf(step_start,step_end,earliest))
+	return {"ledge":hit,"point":Vector2(lerpf(before.x,after.x,earliest)+carry,hit.surface_y()-R)}
 
 func air_step(at:Vector2,speed:Vector2,dt:float) -> Vector4:
-	at += speed*dt+Vector2(0,G*dt*dt*0.5)
+	var wind:=wind_force_at(at)
+	at += speed*dt+Vector2(wind*dt*dt*0.5,G*dt*dt*0.5)
+	speed.x += wind*dt
 	speed.y += G*dt
 	if at.x<R or at.x>W-R:
 		at.x = clampf(at.x,R,W-R)
@@ -473,16 +797,18 @@ func air_step(at:Vector2,speed:Vector2,dt:float) -> Vector4:
 
 func refresh_aim(launch:Vector2) -> void:
 	var key := Vector4(p.x,p.y,launch.x,launch.y)
-	if key==aim_cache_key: return
+	if key==aim_cache_key and (active_level!=1 or aim_cache_time==run_time): return
 	aim_cache_key = key
+	aim_cache_time = run_time
 	aim_points.clear()
 	aim_landing = Vector2.INF
 	var sim := p
 	var mov := launch
 	for i in range(1,241):
-		var step := air_step(sim,mov,1.0/120.0)
+		var step := air_step(sim,mov,TRAJECTORY_STEP)
 		var next := Vector2(step.x,step.y)
-		var hit := landing_hit(sim,next)
+		var from_time := run_time+float(i-1)*TRAJECTORY_STEP
+		var hit := landing_hit(sim,next,null,from_time,from_time+TRAJECTORY_STEP)
 		if not hit.is_empty():
 			aim_landing = hit.point
 			break
@@ -491,6 +817,30 @@ func refresh_aim(launch:Vector2) -> void:
 		sim = next
 		mov = Vector2(step.z,step.w)
 
+func aim_preview_count() -> int:
+	return aim_points.size() if peak<AIM_TUTORIAL_PEAK else floori(aim_points.size()/AIM_PREVIEW_DIVISOR)
+
+func show_aim_landing() -> bool:
+	return peak<AIM_TUTORIAL_PEAK and aim_landing!=Vector2.INF
+
+func reset_action_effects() -> void:
+	shake_left = 0.0
+	hit_freeze_left = 0.0
+	perfect_left = 0.0
+	perfect_at = Vector2.ZERO
+
+func hit_feedback() -> void:
+	shake_left = HIT_SHAKE_DURATION
+	hit_freeze_left = HIT_FREEZE_DURATION
+	if combo>0:
+		combo = 0
+		if state=="play": persist_run()
+
+func world_shake() -> Vector2:
+	if shake_left<=0.0: return Vector2.ZERO
+	var age := HIT_SHAKE_DURATION-shake_left
+	return Vector2.from_angle(age*TAU*HIT_SHAKE_FREQUENCY)*HIT_SHAKE_DISTANCE*(shake_left/HIT_SHAKE_DURATION)
+
 func water_height_at(previous:float,dt:float) -> float:
 	var mode:Vector4 = WATER_MODES[difficulty]
 	if run_time<=mode.x: return previous
@@ -498,6 +848,7 @@ func water_height_at(previous:float,dt:float) -> float:
 	return minf(previous-dt*(mode.y+minf(peak*0.12,15.0)),move_toward(previous,target,dt*mode.z))
 
 func finish_record() -> void:
+	if active_level>0: return
 	if peak > best:
 		best = peak
 		new_best = true
@@ -512,7 +863,7 @@ func end_run(flood:bool) -> void:
 	sound("out")
 	buzz(65)
 	finish_record()
-	remove_run_slot(difficulty)
+	if active_level==0: remove_run_slot(difficulty)
 	set_screen("out")
 
 func update_effects(dt:float) -> void:
@@ -558,11 +909,22 @@ func _physics_process(dt:float) -> void:
 			defeat_ui_ready = true
 			build_ui()
 		return
+	if state == "level_complete":
+		perfect_left = maxf(0.0,perfect_left-dt)
+		shake_left = maxf(0.0,shake_left-dt)
+		update_effects(dt)
+		return
 	if state != "play": return
+	shake_left = maxf(0.0,shake_left-dt)
+	perfect_left = maxf(0.0,perfect_left-dt)
+	if hit_freeze_left>0.0:
+		hit_freeze_left = maxf(0.0,hit_freeze_left-dt)
+		return
 	run_time += dt
+	update_moving_platforms()
 	hurt_left = maxf(0.0,hurt_left-dt)
 	landing_left = maxf(0.0,landing_left-dt)
-	var target_load := smoothstep(12.0,125.0,(cursor_point-down).length()) if aim and ground!=null else 0.0
+	var target_load := smoothstep(POINTER_DRAG_DISTANCE,125.0,(cursor_point-down).length()) if aim and ground!=null else 0.0
 	aim_load = move_toward(aim_load,target_load,dt*7.0)
 	if ground == null:
 		airborne_time += dt
@@ -598,19 +960,20 @@ func _physics_process(dt:float) -> void:
 		p = Vector2(step.x,step.y)
 		v = Vector2(step.z,step.w)
 		if v.y>0.0:
-			var hit := landing_hit(before,p,spring_target if spring_flight else null)
+			var hit := landing_hit(before,p,spring_target if spring_flight else null,run_time-dt,run_time)
 			if not hit.is_empty():
 				p = hit.point
 				land(hit.ledge)
-	if not spring_flight and spring<=0.0:
+	if not spring_flight and spring<=0.0 and not (active_level>0 and ground!=null and tier==LEVEL_FLOORS):
 		update_hazards()
+		update_level_bats()
 	for item in pickups:
 		if not item.taken and p.distance_to(item.p)<30.0:
-			item.taken = true
-			fx(item.p,GOLD,13,1.3)
-			stars += 1
-			sound("oil" if item.kind=="oil" else "star")
+			collect_pickup(item)
 	peak = maxi(peak,maxi(0,floori((START_Y-R-p.y)/18.0)))
+	if active_level>0 and tier==LEVEL_FLOORS and ground!=null:
+		complete_level()
+		return
 	var target := minf(maxf(0.0,H-view_h)*0.65,p.y-view_h*0.655)
 	camera = lerpf(camera,target,1.0-exp(-dt*(8.0 if spring_flight else (7.8 if v.y>0.0 else 4.5))))
 	water = water_height_at(water,dt)
@@ -620,6 +983,39 @@ func _physics_process(dt:float) -> void:
 	fill_tower()
 	clear_old()
 	update_effects(dt)
+
+func collect_pickup(item:Dictionary) -> bool:
+	if item.taken: return false
+	var amount := 1
+	if item.kind=="star":
+		if wallet_run_id.is_empty(): begin_wallet_run()
+		# Commit the global credit before marking this pickup taken in the slot.
+		amount=wallet.claim(wallet_run_id,item,2 if combo>=3 else 1)
+		if amount==0: return false
+		var claim_key:String=wallet.pickup_key(item)
+		if run_claims_counted.has(claim_key):
+			item.taken=true
+			return false
+		run_claims_counted[claim_key]=true
+	item.taken=true
+	stars += amount
+	fx(item.p,GOLD,13,1.3)
+	sound("oil" if item.kind=="oil" else "star")
+	return true
+
+func restore_claimed_pickups() -> void:
+	# A crash may leave a run snapshot older than the wallet transaction.
+	# Mark those stars taken and restore the run tally without awarding again.
+	for item in pickups:
+		if item.kind!="star" or item.taken: continue
+		var amount:int=wallet.claimed(wallet_run_id,item)
+		if amount>0:
+			item.taken=true
+			var claim_key:String=wallet.pickup_key(item)
+			if not run_claims_counted.has(claim_key):
+				run_claims_counted[claim_key]=true
+				stars+=amount
+	visual_stars=stars
 
 func update_hazards() -> void:
 	for a in hazards:
@@ -631,6 +1027,7 @@ func update_hazards() -> void:
 			hurt_left = LanternAnimator.DAMAGE_LENGTH
 			sound("hit")
 			buzz(32)
+			hit_feedback()
 		elif inv<=0 and bell_cd<=0 and p.distance_to(at)<40:
 			bell_cd = 0.62
 			knock(at,360,-170)
@@ -638,6 +1035,7 @@ func update_hazards() -> void:
 			sound("bell")
 			buzz(28)
 			fx(p,GOLD,12,1.0)
+			hit_feedback()
 
 func knock(at:Vector2,power:float,lift:float) -> void:
 	ground = null
@@ -776,6 +1174,7 @@ func valid_run(data:Variant,mode:int) -> bool:
 	return true
 
 func persist_run() -> void:
+	if active_level>0: return
 	if state not in ["play","pause"]: return
 	var floors:Array = []
 	for floor_node in platforms:
@@ -785,6 +1184,7 @@ func persist_run() -> void:
 		dangers.append({"position":hazard_node.position,"kind":hazard_node.kind,"phase":hazard_node.phase,"spawned":hazard_node.spawned})
 	var data := {
 		"version":1,"mode":difficulty,"position":p,"velocity":v,"tier":tier,"peak":peak,"stars":stars,
+		"combo":combo,"wallet_run_id":wallet_run_id,"run_claims_counted":run_claims_counted.duplicate(),
 		"time":run_time,"water":water,"camera":camera,"route_x":route_x,"next_tier":next_tier,
 		"rng":rng.state,"spring_rng":spring_rng.state,"ground":platforms.find(ground),
 		"spring_target":platforms.find(spring_target),"spring":spring,"spring_flight":spring_flight,"spring_steps":spring_steps,
@@ -808,11 +1208,16 @@ func choose_difficulty(mode:int) -> void:
 	save()
 
 func enter_mode(mode:int) -> void:
+	active_level=0
 	choose_difficulty(mode)
 	if saved_runs.has(difficulty): set_screen("continue")
 	else: start_run()
 
 func resume_saved_run() -> void:
+	active_level=0
+	level_stones.clear()
+	wind_zones.clear()
+	level_bats.clear()
 	if not saved_runs.has(difficulty):
 		start_run()
 		return
@@ -828,6 +1233,11 @@ func resume_saved_run() -> void:
 	tier=int(data.tier)
 	peak=int(data.peak)
 	stars=int(data.stars)
+	combo=maxi(0,int(data.get("combo",0)))
+	wallet_run_id=str(data.get("wallet_run_id",""))
+	if wallet_run_id.is_empty(): wallet_run_id=wallet.legacy_run_id(difficulty)
+	var counted:Variant=data.get("run_claims_counted",{})
+	run_claims_counted=counted.duplicate() if counted is Dictionary else {}
 	score_visual=float(peak)
 	visual_stars=stars
 	star_pulse=0.0
@@ -869,6 +1279,7 @@ func resume_saved_run() -> void:
 	spring_flight=bool(data.spring_flight) and is_instance_valid(spring_target)
 	spring_steps=int(data.spring_steps)
 	pickups=data.pickups.duplicate(true)
+	restore_claimed_pickups()
 	set_screen("play")
 
 func build_ui() -> void:
@@ -884,12 +1295,38 @@ func build_ui() -> void:
 	var safe := get_safe_offsets()
 	match state:
 		"home":
-			skin_button("Play","PLAY",ref_box(62,1188,794,208),func(): set_screen("modes"))
+			button("Play","ENDLESS",40,576,178,80,func(): set_screen("modes"),true,22)
+			button("Levels","LEVELS",232,576,178,80,func(): set_screen("levels"),true,22)
 			skin_button("Settings","SETTINGS",ref_box(221,1495,501,110),func(): set_screen("settings"))
+			button("Skins","SKINS",232,510,186,46,func():set_screen("skins"),false,21)
+		"skins":
+			button("Back","‹",23,28,52,48,action_home,false,28)
+			var ids:Array=StarWallet.PRICES.keys()
+			for i in ids.size():
+				var id:String=ids[i]
+				var x := 25.0+207.0*float(i%2)
+				var y := 205.0+216.0*floorf(float(i)/2.0)
+				var b:=button("Skin"+id,skin_action_label(id),x+10,y+145,172,41,choose_skin.bind(id),wallet.selected!=id and id not in wallet.owned,16)
+				b.disabled=wallet.selected==id
+				b.add_theme_color_override("font_disabled_color",Color("#f7e0a5"))
+				b.add_theme_stylebox_override("disabled",style(Color("#1e4251"),Color("#6cae9c"),13))
 		"modes":
 			button("Back","‹",23,28,52,48,action_home,false,28)
 			for i in MODE_NAMES.size():
 				skin_button("Mode"+str(i),MODE_NAMES[i],Rect2(36,205+float(i)*133,378,113),enter_mode.bind(i))
+		"levels":
+			button("Back","‹",23,28,52,48,action_home,false,28)
+			for i in MODE_NAMES.size():
+				button("LevelDifficulty"+str(i),MODE_NAMES[i],35+float(i)*129,180,122,48,select_level_difficulty.bind(i),difficulty==i,17)
+			for i in range(1,LEVEL_COUNT+1):
+				var y:=253.0+float(i-1)*130.0
+				var b:=button("Level"+str(i),"PLAY" if i<=level_unlocked else "LOCKED",284,y+57,112,44,start_level.bind(i),i<=level_unlocked,16)
+				b.disabled=i>level_unlocked
+		"level_complete":
+			if active_level<LEVEL_COUNT:
+				button("NextLevel","NEXT LEVEL",49,557,352,60,start_level.bind(active_level+1),true,23)
+			button("RetryLevel","RETRY",49,630,167,53,start_run,false,20)
+			button("Levels","LEVELS",234,630,167,53,func():set_screen("levels"),false,20)
 		"continue":
 			button("Back","‹",23,28,52,48,func():set_screen("modes"),false,28)
 			button("Continue","CONTINUE",55,445,340,66,resume_saved_run,true,24)
@@ -942,9 +1379,60 @@ func draw_background(game:bool) -> void:
 		var a := (0.22+0.18*sin(clock*2+i))*0.7
 		draw_circle(Vector2(x,y),1.2+float(i%4)*0.37,Color(1.0,0.73,0.32,a))
 
+func render_wind_zones() -> void:
+	if active_level!=2: return
+	for zone in wind_zones:
+		var rect:Rect2=zone.rect
+		var top:=rect.position.y-camera
+		if top>view_h or top+rect.size.y<0: continue
+		var direction:=signf(zone.force)
+		for i in WIND_PARTICLES:
+			var drift:=run_time*(WIND_PARTICLE_SPEED+absf(zone.force)*0.3)
+			var x:=fposmod(float(i)*63.7+direction*drift,W+50.0)-25.0
+			var y:=top+fposmod(float(i)*34.1,rect.size.y)
+			var start:=Vector2(x,y)
+			var end:=start+Vector2(direction*(13.0+float(i%3)*7.0),0)
+			draw_line(start,end,WIND_COLOR,1.7,true)
+			draw_line(end,end+Vector2(-direction*5.0,-4.0),WIND_COLOR,1.5,true)
+			draw_line(end,end+Vector2(-direction*5.0,4.0),WIND_COLOR,1.5,true)
+
+func render_level_bats() -> void:
+	if active_level!=3: return
+	for bat in level_bats:
+		var flight:=bat_state_at(bat,run_time)
+		if flight.phase not in ["warning","flight"]: continue
+		var at:Vector2=flight.p-Vector2(0,camera)
+		if at.y<-40 or at.y>view_h+40: continue
+		if flight.phase=="warning":
+			var glow:=0.65+0.35*sin(run_time*TAU*2.0)
+			var color:=Color(BAT_WARNING_COLOR,glow)
+			draw_arc(at,17.0,0,TAU,24,color,2.0,true)
+			var arrow:=at+Vector2(bat.direction*21.0,0)
+			draw_line(at,arrow,color,2.0,true)
+			draw_colored_polygon(PackedVector2Array([arrow+Vector2(bat.direction*7.0,0),arrow+Vector2(0,-5),arrow+Vector2(0,5)]),color)
+			label_center("BAT",at.y-24.0,13,BAT_WARNING_COLOR,sans,clampf(at.x,25.0,W-25.0))
+			continue
+		# A compact silhouette with flapping wing tips, ears and warm eyes.
+		var flap:=sin(run_time*TAU*4.0)*8.0
+		for side in [-1.0,1.0]:
+			var wing:=PackedVector2Array([at+Vector2(side*5,-2),at+Vector2(side*15,-11),at+Vector2(side*30,-4+flap),at+Vector2(side*24,5+flap*0.55),at+Vector2(side*14,2),at+Vector2(side*8,9)])
+			draw_colored_polygon(wing,BAT_BODY_COLOR)
+			draw_polyline(wing,BAT_WING_EDGE,1.2,true)
+		draw_circle(at,8.0,BAT_BODY_COLOR)
+		draw_colored_polygon(PackedVector2Array([at+Vector2(-6,-5),at+Vector2(-5,-13),at+Vector2(-1,-7),at+Vector2(2,-7),at+Vector2(6,-13),at+Vector2(7,-5)]),BAT_BODY_COLOR)
+		draw_circle(at+Vector2(-2.5,-1.5),1.4,BAT_WARNING_COLOR)
+		draw_circle(at+Vector2(2.5,-1.5),1.4,BAT_WARNING_COLOR)
+
 func render_platform(a:Node2D) -> void:
 	var y := a.position.y-camera
 	if a.broken or y<-110 or y>view_h+45: return
+	if a.motion_amplitude>0.0:
+		# Rail and ticks make a moving platform recognizable before the jump.
+		var rail_y:float=y+12.0
+		draw_line(Vector2(a.motion_origin_x-a.motion_amplitude-a.width*0.5,rail_y),Vector2(a.motion_origin_x+a.motion_amplitude+a.width*0.5,rail_y),MOVING_TRACK_COLOR,2.0,true)
+		for side in [-1.0,1.0]:
+			var rail_x:float=a.motion_origin_x+side*(a.motion_amplitude+a.width*0.5)
+			draw_circle(Vector2(rail_x,rail_y),3.0,MOVING_TRACK_COLOR)
 	var wobble := sin(run_time*90.0)*2.5 if a.warning>=0.0 else 0.0
 	var r := Rect2(a.position.x-a.width/2.0+wobble,y-4,a.width,clampf(a.width*0.58,35,100))
 	if not a.sprite_only:
@@ -956,7 +1444,25 @@ func render_platform(a:Node2D) -> void:
 		var sy := 30.0 - (13.0*sin(clampf(spring/0.13,0.0,1.0)*PI) if a==ground and spring>0 else 0.0)
 		sprite("spring",Rect2(a.position.x-33,y-sy+4,66,sy))
 
-func render_hazards() -> void:
+func render_goal_bell(shake:Vector2) -> void:
+	if active_level<=0 or level_stones.size()<=LEVEL_FLOORS: return
+	var goal:Node2D = level_stones[LEVEL_FLOORS]
+	var y := goal.position.y-camera
+	if y < -95 or y > view_h+275: return
+	var at := Vector2(goal.position.x,y-218.0)
+	var sway := sin(screen_age*TAU*1.85)*0.35*exp(-screen_age*1.6) if state=="level_complete" else sin(run_time*1.3)*0.027
+	sprite("glow",Rect2(at-Vector2(115,12),Vector2(230,230)),Color(1,0.70,0.27,0.68))
+	panel(Rect2(at.x-52,at.y-7,104,18),Color("#67462c"),Color("#b1814a"),5)
+	draw_set_transform(at+shake,sway,Vector2.ONE)
+	draw_line(Vector2.ZERO,Vector2(0,37),Color("#d4a35f"),8.0,true)
+	sprite("bell",Rect2(-60,31,120,177))
+	draw_set_transform(shake)
+	if state=="level_complete" and screen_age<0.9:
+		for i in 2:
+			var pulse := fposmod(screen_age*1.8+float(i)*0.4,1.0)
+			draw_arc(at+Vector2(0,136),55.0+pulse*60.0,0,TAU,48,Color(1,0.84,0.46,(1.0-pulse)*0.65),3.0,true)
+
+func render_hazards(shake:Vector2=Vector2.ZERO) -> void:
 	for a in hazards:
 		var pt:Vector2 = a.hit_point(run_time)
 		if pt.y-camera< -145 or pt.y-camera>view_h+110: continue
@@ -965,10 +1471,10 @@ func render_hazards() -> void:
 		else:
 			var pivot:Vector2 = a.position-Vector2(0,camera)
 			panel(Rect2(pivot.x-23,pivot.y-7,46,14),Color("#64452c"),Color("#b1814a"),5)
-			draw_set_transform(pivot,a.angle_at(run_time),Vector2.ONE)
+			draw_set_transform(pivot+shake,a.angle_at(run_time),Vector2.ONE)
 			draw_line(Vector2(0,2),Vector2(0,32),Color("#ae7745"),6.0,true)
 			sprite("bell",Rect2(-36,28,72,119))
-			draw_set_transform(Vector2.ZERO)
+			draw_set_transform(shake)
 
 func render_water(y:float,phase:float) -> void:
 	if y>=view_h+5: return
@@ -1029,7 +1535,7 @@ func render_lantern(at:Vector2) -> void:
 	var rotation := clampf(v.x*0.00043,-0.23,0.23) if flying else 0.0
 	var stretch := squash
 	var where := at
-	var tint := Color.WHITE
+	var tint := skin_tint()
 	var hurt := hurt_pose()
 	if clip=="idle":
 		where.y += idle_floor_offset()
@@ -1051,7 +1557,7 @@ func render_lantern(at:Vector2) -> void:
 		rotation = facing*(-0.31*recoil+1.43*tumble)
 		where += Vector2(facing*(25.0*tumble-5.5*recoil), (34.0 if defeat_flood else 15.0)*tumble-12.0*recoil)
 		stretch = 0.18*recoil+0.07*sin(tumble*PI)
-		tint = Color.WHITE.lerp(Color("#475468"),fade)
+		tint = tint.lerp(Color("#475468"),fade)
 		tint.a = 1.0-smoothstep(0.49,LanternAnimator.DEFEAT_BODY_END,t)*(0.93 if defeat_flood else 0.55)
 	elif hurt_left>0.0:
 		tint = tint.lerp(Color("#ff8059"),sqrt(hurt)*0.72)
@@ -1060,7 +1566,9 @@ func render_lantern(at:Vector2) -> void:
 	var flicker := 1.0-hurt*(0.55+0.20*sin(hurt_left*91.0))
 	var r := (110.0+5.0*sin(t*11.0)+flash*31.0)*(1.0-fade*0.6)
 	if fade<0.99:
-		sprite("glow",Rect2(where-Vector2(r*0.45,r*0.61),Vector2(r,r)),Color(1,0.77-0.25*hurt,0.45,(0.83+flash*0.68)*(1.0-fade)*flicker))
+		var glow := skin_glow().lerp(Color("#f97843"),hurt*0.55)
+		glow.a=(0.83+flash*0.68)*(1.0-fade)*flicker
+		sprite("glow",Rect2(where-Vector2(r*0.45,r*0.61),Vector2(r,r)),glow)
 	rig.draw_pose(self,where,0.94,facing,rotation,stretch,clip,t,tint,hurt)
 	if hurt>0.0:
 		var age := LanternAnimator.DAMAGE_LENGTH-hurt_left
@@ -1078,10 +1586,29 @@ func render_lantern(at:Vector2) -> void:
 			var waterline := water-camera
 			draw_arc(Vector2(at.x,waterline),6.0+46.0*t,0,TAU,40,Color(0.57,0.9,0.9,0.48*(1.0-t/0.9)),1.8,true)
 
+func render_perfect() -> void:
+	if perfect_left<=0.0: return
+	var age := 1.0-perfect_left/PERFECT_DURATION
+	var alpha := 1.0-age
+	var at := perfect_at-Vector2(0,camera)
+	var text_at := at-Vector2(0,PERFECT_TEXT_OFFSET+age*PERFECT_TEXT_RISE)
+	var width := font.get_string_size("PERFECT!",HORIZONTAL_ALIGNMENT_LEFT,-1,PERFECT_TEXT_SIZE).x
+	text_at.x = clampf(text_at.x-width*0.5,0.0,W-width)
+	draw_string(font,text_at,"PERFECT!",HORIZONTAL_ALIGNMENT_LEFT,-1,PERFECT_TEXT_SIZE,Color(GOLD,alpha))
+	for i in PERFECT_PARTICLE_COUNT:
+		var angle := float(i)*TAU/PERFECT_PARTICLE_COUNT
+		var pos := at+Vector2.from_angle(angle)*PERFECT_PARTICLE_SPREAD*age-Vector2(0,age*PERFECT_PARTICLE_RISE)
+		draw_circle(pos,PERFECT_PARTICLE_SIZE,Color(GOLD,alpha))
+
 func draw_game() -> void:
 	draw_background(true)
+	var shake := world_shake()
+	draw_set_transform(shake)
+	render_wind_zones()
 	for a in platforms: render_platform(a)
-	render_hazards()
+	render_goal_bell(shake)
+	render_hazards(shake)
+	render_level_bats()
 	for item in pickups:
 		if item.taken: continue
 		var at:Vector2 = item.p-Vector2(0,camera)+Vector2(0,sin(run_time*3.6+item.p.x)*4.0)
@@ -1096,26 +1623,32 @@ func draw_game() -> void:
 		var c:Color = e.color
 		c.a = clampf(e.life*3.0,0.0,1.0)
 		draw_circle(e.p-Vector2(0,camera),e.size,c)
+	render_perfect()
+	# Finger feedback and the aim-power arc are screen-space UI.
+	draw_set_transform(Vector2.ZERO)
 	if finger_age<0.30 and state=="play":
 		var f := smoothstep(0.0,0.30,finger_age)
 		draw_arc(finger_point,12.0+f*23.0,0,TAU,32,Color(0.58,0.93,0.88,0.54*(1.0-f)),2.0,true)
-	if aim and ground!=null and (cursor_point-down).length()>=12.0:
+	if aim and ground!=null and (cursor_point-down).length()>=POINTER_DRAG_DISTANCE:
 		var power := clampf((cursor_point-down).length()/125.0,0.0,1.0)
 		draw_arc(down,21.0,-PI*0.5,TAU*power-PI*0.5,32,TEAL,2.3,true)
 		refresh_aim(velocity(cursor_point-down))
-		for i in aim_points.size():
+		draw_set_transform(shake)
+		for i in aim_preview_count():
 			draw_circle(aim_points[i]-Vector2(0,camera),maxf(1.5,3.2-float(i)*0.038),Color(1,0.9,0.61,maxf(0.35,1.0-float(i)*0.018)))
-		if aim_landing!=Vector2.INF:
+		if show_aim_landing():
 			var ring := aim_landing+Vector2(0,R-camera)
 			draw_arc(ring,9.0+1.5*sin(clock*8.0),0,TAU,22,TEAL,2.2,true)
+	draw_set_transform(shake)
 	if is_instance_valid(spring_target):
 		var marker := spring_target.position-Vector2(0,camera+11)
 		if marker.y>78.0 and marker.y<view_h-105.0:
 			draw_line(marker-Vector2(28,0),marker+Vector2(28,0),TEAL,3.0,true)
+	draw_set_transform(Vector2.ZERO)
 	if not desktop_hosted: render_reference_hud()
 	if state=="play" and not desktop_hosted:
 		var bottom := view_h-H-get_safe_offsets().y
-		if peak<4 and ground!=null and spring<=0.0:
+		if peak<AIM_TUTORIAL_PEAK and ground!=null and spring<=0.0:
 			var hint_y := clampf(at.y-122.0,110.0,view_h-157.0)
 			panel(Rect2(44,hint_y,160,38),Color("#111827"),Color("#f5ce7d"),17)
 			label_center("RELEASE TO JUMP" if aim_load>0.05 else "DRAG TO AIM",hint_y+26,15 if aim_load>0.05 else 17,GOLD,font,124)
@@ -1136,10 +1669,13 @@ func render_reference_hud() -> void:
 	sprite("ref_pause-badge",ref_box(805,23,111,111))
 	draw_rect(ref_box(92,46,165,56),Color("#171d28"))
 	draw_rect(ref_box(516,46,75,59),Color("#181e2a"))
-	label_center("%d m" % roundi(score_visual),46,29,GOLD,font,83)
+	label_center("%d/%d" % [tier,LEVEL_FLOORS] if active_level>0 else "%d m" % roundi(score_visual),46,26 if active_level>0 else 29,GOLD,font,83)
 	label_center(str(stars),46,28+roundi(star_pulse*3.0),GOLD,font,263)
 	panel(Rect2(19,67,97,24),Color("#122839"),Color("#ac8658"),10)
-	label_center(MODE_NAMES[difficulty].to_upper(),84,12,GOLD,sans,67)
+	label_center(("L%d · "%active_level if active_level>0 else "")+MODE_NAMES[difficulty].to_upper(),84,11 if active_level>0 else 12,GOLD,sans,67)
+	if combo>=2:
+		panel(Rect2(184,67,148,28),Color("#122839"),Color("#d9b66f"),10)
+		label_center("COMBO x%d"%combo,86,15,GOLD,sans,258)
 	draw_set_transform(Vector2(0,view_h-H-safe.y))
 	sprite("ref_boost-badge",ref_box(206,1521,523,119))
 	if spring_flight or spring_steps>0:
@@ -1165,7 +1701,31 @@ func render_reference_menus() -> void:
 				var at := Vector2(198+sin(float(i)*4.0+t*4)*47,416-t*110)
 				draw_circle(at,1.2+float(i%3)*0.36,Color(1,0.83,0.37,sin(t*PI)*0.53))
 			sprite("ref_home-fill",ref_box(218,1415,516,58))
+			panel(Rect2(28,563,394,107),Color("#102738"),Color("#d4aa65"),16)
 			label_center("BEST HEIGHT  %d m" % best,696,23,GOLD,font)
+			panel(Rect2(31,510,189,46),Color("#102b3e"),Color("#d9b66f"),13)
+			sprite("star",Rect2(42,520,27,27))
+			label_center("%d STARS"%wallet.balance,540,19,GOLD,sans,144)
+		"skins":
+			label_center("LANTERN SKINS",116,33,GOLD,font)
+			label_center("Make the climb your own",146,14,Color("#c0d3d8"),sans)
+			panel(Rect2(108,160,234,35),Color("#102b3e"),Color("#d9b66f"),12)
+			sprite("star",Rect2(121,165,24,24))
+			label_center("WALLET  %d"%wallet.balance,184,18,GOLD,sans,236)
+			var ids:Array=StarWallet.PRICES.keys()
+			for i in ids.size():
+				var id:String=ids[i]
+				var x := 25.0+207.0*float(i%2)
+				var y := 205.0+216.0*floorf(float(i)/2.0)
+				var color:=skin_glow(id)
+				panel(Rect2(x,y,192,202),Color("#0e2737"),color if wallet.selected==id else Color("#776953"),16)
+				label_center(id.to_upper(),y+27,22,GOLD,font,x+96)
+				sprite("glow",Rect2(x+43,y+37,106,100),Color(color,0.65))
+				draw_texture_rect(rig.standing_texture,Rect2(x+64,y+39,65,78),false,skin_tint(id))
+				var info:="FREE" if id=="Gold" else ("OWNED" if id in wallet.owned else "%d STARS"%int(StarWallet.PRICES[id]))
+				label_center(info,y+137,12,color,sans,x+96)
+			label_center(skin_notice,659,14,GOLD,sans)
+			label_center("Skins are cosmetic and work in every mode.",691,12,Color("#c1d3d9"),sans)
 		"modes":
 			label_center("CHOOSE YOUR",109,29,GOLD,font)
 			label_center("CHALLENGE",145,40,GOLD,font)
@@ -1184,6 +1744,34 @@ func render_reference_menus() -> void:
 				label_center(summary,y+89,13,colors[i],sans,214)
 				label_center("›",y+67,30,GOLD,font,386)
 			label_center("Progress is saved separately for each mode.",660,12,Color("#b1c7d2"),sans)
+		"levels":
+			label_center("ASCEND THE TOWER",111,34,GOLD,font)
+			label_center("Three climbs  ·  30 floors each",142,15,Color("#bfd3d8"),sans)
+			label_center("WATER DIFFICULTY",168,12,Color("#c7ab7c"),sans)
+			for i in range(1,LEVEL_COUNT+1):
+				var y:=253.0+float(i-1)*130.0
+				var unlocked:=i<=level_unlocked
+				var tint := Color("#d0aa66") if unlocked else Color("#6b7b81")
+				panel(Rect2(33,y,384,113),Color("#102b3e") if unlocked else Color("#142631"),tint,15)
+				sprite("bell",Rect2(48,y+18,42,71),Color.WHITE if unlocked else Color(0.46,0.53,0.55,0.9))
+				draw_string(font,Vector2(102,y+30),"LEVEL %d"%i,HORIZONTAL_ALIGNMENT_LEFT,-1,22,GOLD if unlocked else tint)
+				draw_string(sans,Vector2(102,y+50),LEVEL_MECHANICS[i-1],HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color("#9ebec9"))
+				draw_string(sans,Vector2(102,y+81),level_record_text(i),HORIZONTAL_ALIGNMENT_LEFT,-1,11,GOLD if unlocked else tint)
+			label_center("Every retry starts at the base of the tower.",697,15,Color("#bfd3d8"),sans)
+		"level_complete":
+			panel(Rect2(27,254,396,473),Color(0.04,0.11,0.15,0.97),Color("#d9b974"),21)
+			sprite("glow",Rect2(145,105,160,160),Color(1,0.74,0.30,0.65))
+			sprite("bell",Rect2(181,115,88,143))
+			label_center("LEVEL COMPLETE",311,34,GOLD,font)
+			label_center("LEVEL %d  ·  30 / 30 FLOORS"%active_level,342,15,TEAL,sans)
+			divider(366)
+			sprite("star",Rect2(74,393,46,46))
+			label_center(str(stars),438,36,GOLD,font,156)
+			label_center("STARS",462,13,Color("#bfd3d8"),sans,135)
+			label_center(level_time_text(run_time),435,30,GOLD,font,320)
+			label_center("TIME",462,13,Color("#bfd3d8"),sans,320)
+			label_center("All three levels cleared!" if active_level==LEVEL_COUNT else "Level %d unlocked!"%(active_level+1),509,20,TEAL,sans)
+			label_center("Progress saved",534,13,Color("#bfd3d8"),sans)
 		"continue":
 			var data:Dictionary = saved_runs.get(difficulty,{})
 			label_center(MODE_NAMES[difficulty].to_upper()+" MODE",174,35,GOLD,font)
@@ -1221,9 +1809,10 @@ func render_reference_menus() -> void:
 
 func _draw() -> void:
 	if tex.is_empty() or font==null: return
-	if state in ["home","settings","modes","continue"]: draw_background(false)
-	if state in ["play","pause","out"]:
+	if state in ["home","settings","modes","continue","levels","skins"]: draw_background(false)
+	if state in ["play","pause","out","level_complete"]:
 		draw_game()
+		if state=="level_complete" and not desktop_hosted: draw_rect(Rect2(0,0,W,view_h),Color(0.01,0.045,0.072,0.50))
 	if state!="play" and not desktop_hosted:
 		render_reference_menus()
 		draw_set_transform(Vector2.ZERO)

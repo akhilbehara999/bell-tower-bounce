@@ -42,6 +42,142 @@ func release() -> void:
 	up.pressed = false
 	game._input(up)
 
+# Controlled descent over the bottom platform, using normal physics.
+func falling_at(x:float) -> Node2D:
+	game.start_run()
+	var ledge:Node2D=game.ground
+	game.ground=null
+	game.p=Vector2(x,ledge.surface_y()-game.R-15.0)
+	game.v=Vector2(0,220)
+	return ledge
+
+func touch_down(at:Vector2) -> void:
+	var e:=InputEventScreenTouch.new()
+	e.index=0
+	e.position=at
+	e.pressed=true
+	game._unhandled_input(e)
+
+func touch_move(at:Vector2) -> void:
+	var e:=InputEventScreenDrag.new()
+	e.index=0
+	e.position=at
+	game._input(e)
+
+func touch_up(at:Vector2,canceled:bool=false) -> void:
+	var e:=InputEventScreenTouch.new()
+	e.index=0
+	e.position=at
+	e.canceled=canceled
+	game._input(e)
+
+func pointer_tests() -> void:
+	var at:=Vector2(220,460)
+	falling_at(96.0)
+	touch_down(at)
+	check(game.boost and not game.aim,"Touch down in air does not spend boost")
+	touch_up(at+Vector2(5,0))
+	check(not game.boost and game.pointer==-99,"Quick touch release spends boost")
+	falling_at(96.0)
+	touch_down(at)
+	game.pointer_started_usec-=int(game.TAP_MAX_TIME*1000000.0)+1000
+	touch_up(at)
+	check(game.boost,"Long air hold leaves boost intact")
+	falling_at(96.0)
+	touch_down(at)
+	touch_move(at+Vector2(32,0))
+	touch_move(at)
+	touch_up(at)
+	check(game.boost,"Air drag returning to origin still cannot boost")
+	falling_at(96.0)
+	touch_down(at)
+	touch_up(at+Vector2(game.POINTER_DRAG_DISTANCE,0))
+	check(game.boost,"Exactly 12 pixels is not a quick tap")
+	falling_at(96.0)
+	touch_down(at)
+	touch_up(at,true)
+	check(game.boost and game.pointer==-99,"Canceled touch cannot boost")
+	var ledge:=falling_at(96.0)
+	touch_down(at)
+	touch_move(at+Vector2(0,90))
+	tick(20)
+	check(game.ground==ledge and game.aim and game.down==at and game.cursor_point==at+Vector2(0,90) and game.boost,"Held touch begins aiming on landing from original touch position")
+	touch_up(at+Vector2(0,90))
+	check(game.ground==null and game.v.y<0 and game.boost,"Release after buffered landing jumps, preserving boost")
+	falling_at(96.0)
+	var mouse:=InputEventMouseButton.new()
+	mouse.button_index=MOUSE_BUTTON_LEFT
+	mouse.position=at
+	mouse.pressed=true
+	game._unhandled_input(mouse)
+	check(game.boost and game.pointer==-1,"Mouse down in air does not boost")
+	mouse.pressed=false
+	game._input(mouse)
+	check(not game.boost,"Quick mouse release boosts")
+	falling_at(96.0)
+	var key:=InputEventKey.new()
+	key.keycode=KEY_SPACE
+	key.pressed=true
+	game._unhandled_input(key)
+	check(not game.boost,"Space still boosts immediately")
+
+func action_effect_tests() -> void:
+	var ledge:=falling_at(96.0)
+	tick(20)
+	check(game.ground==ledge and game.perfect_left>0.0 and game.perfect_at.x==96.0,"Centered ordinary landing triggers PERFECT")
+	tick(ceili(game.PERFECT_DURATION/TICK)+1)
+	check(game.perfect_left==0.0,"Perfect effect expires after 0.6 seconds")
+	falling_at(109.0)
+	tick(20)
+	check(game.perfect_left==0.0,"Landing outside 12 pixels does not trigger PERFECT")
+	falling_at(108.0)
+	tick(20)
+	check(game.perfect_left>0.0,"Landing exactly 12 pixels from center qualifies")
+	game.start_run()
+	var pad=game.platforms.filter(func(a): return a.kind=="spring")[0]
+	game.p.x=pad.position.x
+	game.land(pad)
+	check(game.perfect_left==0.0,"Spring platform never triggers PERFECT")
+	var frames:=0
+	while (game.spring>0 or game.spring_flight) and frames<360:
+		tick(1)
+		frames+=1
+	check(game.ground!=null and not game.spring_flight and game.perfect_left==0.0,"Protected spring destination never triggers PERFECT")
+	for kind in ["spikes","bell"]:
+		game.start_run()
+		game.make_hazard(game.p.x,game.p.y,kind,0.0)
+		var hazard=game.hazards[-1]
+		hazard.position+=game.p-hazard.hit_point(game.run_time)
+		game.update_hazards()
+		check(game.hit_freeze_left==game.HIT_FREEZE_DURATION and game.shake_left==game.HIT_SHAKE_DURATION,kind+" triggers hit freeze and shake")
+		var before:Vector2=game.p
+		var speed:Vector2=game.v
+		var water:float=game.water
+		var camera:float=game.camera
+		var time:float=game.run_time
+		var shake:Vector2=game.world_shake()
+		check(absf(shake.length()-game.HIT_SHAKE_DISTANCE)<0.001 and game.camera==camera,"Shake offset is drawing-only and limited to 5 pixels")
+		tick(ceili(game.HIT_FREEZE_DURATION/TICK))
+		check(game.p==before and game.v==speed and game.water==water and game.camera==camera and game.run_time==time and game.hit_freeze_left==0.0,kind+" freeze stops physics, water, camera and run timer")
+		tick(1)
+		check(game.run_time>time and game.p!=before,"Gameplay resumes when freeze expires")
+		tick(ceili(game.HIT_SHAKE_DURATION/TICK)+1)
+		check(game.world_shake()==Vector2.ZERO,"Shake expires automatically")
+	game.hit_feedback()
+	game.perfect_left=game.PERFECT_DURATION
+	game.set_screen("pause")
+	game.set_screen("play")
+	check(game.shake_left==0.0 and game.hit_freeze_left==0.0 and game.perfect_left==0.0,"Pause resume resets action effects")
+	game.hit_feedback()
+	game.perfect_left=game.PERFECT_DURATION
+	game.persist_run()
+	game.resume_saved_run()
+	check(game.shake_left==0.0 and game.hit_freeze_left==0.0 and game.perfect_left==0.0,"Saved-run resume resets action effects")
+	game.hit_feedback()
+	game.perfect_left=game.PERFECT_DURATION
+	game.start_run()
+	check(game.shake_left==0.0 and game.hit_freeze_left==0.0 and game.perfect_left==0.0,"New run resets action effects")
+
 func run() -> void:
 	game=load("res://scenes/Main.tscn").instantiate()
 	root.add_child(game)
@@ -80,6 +216,11 @@ func run() -> void:
 	game.refresh_aim(game.velocity(game.cursor_point-game.down))
 	check(game.ground!=null and game.aim_load>0.5 and game.aim_landing!=Vector2.INF,"Touch pullback holds the ground and shows a reachable landing")
 	var predicted:Vector2=game.aim_landing
+	var full_count:int=game.aim_points.size()
+	check(game.aim_preview_count()==full_count and game.show_aim_landing(),"Tutorial shows full path and landing ring")
+	game.peak=game.AIM_TUTORIAL_PEAK
+	check(game.aim_preview_count()==floori(full_count/game.AIM_PREVIEW_DIVISOR) and not game.show_aim_landing() and game.aim_landing==predicted,"After tutorial only first third of path is drawn; prediction unchanged")
+	game.peak=0
 	release()
 	check(game.lantern_clip()=="jump","Touch release plays the jump animation")
 	tick(174)
@@ -138,6 +279,8 @@ func run() -> void:
 	check(game.buttons.has("Retry"),"Retry appears after the defeat animation")
 	game.buttons.Retry.pressed.emit()
 	check(game.state=="play" and game.tier==0 and game.stars==0 and game.difficulty==0,"Retry clears the run but keeps difficulty")
+	pointer_tests()
+	action_effect_tests()
 	game.free()
 	await process_frame
 	await process_frame

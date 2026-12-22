@@ -4,7 +4,7 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 
 ## Downloads
 
-[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.1.0 is available for all four platforms below. Android requires Android 7.0 or newer.
+[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.1.0 is available for all four platforms below. The latest campaign, skin shop and gameplay refinements are source-only for now; the downloads below remain v1.1.0. Android requires Android 7.0 or newer.
 
 | Platform | Recommended build |
 |---|---|
@@ -17,7 +17,7 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 
 ## Screenshots
 
-Actual in-game captures from the Godot mobile portrait and desktop landscape previews.
+Actual in-game captures from the released v1.1.0 Godot mobile portrait and desktop landscape previews.
 
 ### Android / Mobile
 
@@ -36,9 +36,13 @@ Actual in-game captures from the Godot mobile portrait and desktop landscape pre
 ## Features
 
 - Original lantern idle, jump, landing and defeat animations.
-- Drag-to-aim slingshot physics, projected landing marker and one midair boost.
+- Drag-to-aim slingshot physics: full tutorial preview below 4m, then the first third of the path; quick air-tap release boosts, while holding through a landing buffers the next aim.
 - Springs randomly launch the lantern 3–5 platforms upward with protected landing.
-- Easy, Medium and Hard water speeds; independent saved runs and Continue/New Game.
+- Easy, Medium and Hard water speeds; independent Endless saved runs and Continue/New Game.
+- Three deterministic 30-floor campaigns with a summit bell, completion time/stars, saved unlocks and fresh starts on retry.
+- Moving platforms and future-position aim (Level 1), sideways wind with matching preview (Level 2), and warned bat encounters (Level 3). Campaign mechanics do not affect Endless.
+- Consecutive PERFECT landings build combo; combo 3+ doubles star pickups. A saved wallet funds Gold (free), Blue (50), Green (120) and Purple (250) lantern skins.
+- Brief hit freeze, world-only shake and a rising, fading PERFECT! effect.
 - No health bar: survive the water and avoid being knocked off the platforms.
 - Original relaxing soundtrack and matching sound effects, independently toggleable.
 - A first-launch animated story, recurring AK Games and game title splashes, and no story replay.
@@ -46,9 +50,9 @@ Actual in-game captures from the Godot mobile portrait and desktop landscape pre
 
 ## Controls
 
-**Android**: Pull in the opposite direction to the desired jump, then release. Tap in the air to boost. Pause with the on-screen control or Android Back.
+**Android**: Pull in the opposite direction to the desired jump, then release. Quick-tap and release in the air to boost; hold through landing to start aiming. Pause with the on-screen control or Android Back.
 
-**Windows**: Drag and release with the mouse to aim; click midair to boost. A / Left or D / Right leaps diagonally; W / Up or Space leaps up. Space also boosts midair. Esc pauses or returns; F11 toggles fullscreen.
+**Windows**: Drag and release with the mouse to aim; quick-click and release midair to boost; hold through landing to buffer aim. A / Left or D / Right leaps diagonally; W / Up or Space leaps up. Space also boosts midair. Esc pauses or returns; F11 toggles fullscreen.
 
 ## Run from source
 
@@ -62,10 +66,13 @@ Portable export presets: Android ARM64, Android ARMv7, Android x86_64 and Window
 
 ```sh
 godot --headless --editor --import --path .
-godot --headless --path . --script qa/test_game.gd
+XDG_DATA_HOME=/tmp/bell-game-qa godot --headless --path . --script qa/test_game.gd
+XDG_DATA_HOME=/tmp/bell-wallet-qa godot --headless --path . --script qa/test_combo_skins.gd
+XDG_DATA_HOME=/tmp/bell-levels-qa godot --headless --path . --script qa/test_levels.gd
+XDG_DATA_HOME=/tmp/bell-hard-qa godot --headless --path . --script qa/test_levels.gd -- --all-hard
 ```
 
-Additional QA covers first-launch behavior, saved difficulty slots, audio controls, animation timing and desktop controls. Desktop captures can be generated with `qa/test_desktop.gd` in an appropriate graphical environment. Exported binaries should be tested on target hardware before calling them production-verified.
+Additional QA covers first-launch behavior, saved difficulty slots, audio controls, animation timing, desktop controls, moving platforms, wind and bats. Use separate isolated user-data directories for each QA script. The source update passed 53 gameplay checks and 138 campaign checks, including all 90 floors on Hard. Desktop captures can be generated with `qa/test_desktop.gd` in an appropriate graphical environment. Exported binaries should be tested on target hardware before calling them production-verified.
 
 ## Credits
 

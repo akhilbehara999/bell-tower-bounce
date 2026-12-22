@@ -69,10 +69,14 @@ func _process(dt:float) -> void:
 	elapsed += dt
 	if not is_instance_valid(game) and is_instance_valid(boot.game): game = boot.game
 	var state := current()
-	container.visible = state in ["intro","play","pause","out"]
+	container.visible = state in ["intro","play","pause","out","level_complete"]
 	if state!=shown:
 		shown=state
 		build_controls()
+	if state=="levels":
+		for i in 3:
+			if buttons.has("LevelDifficulty"+str(i)):
+				buttons["LevelDifficulty"+str(i)].text = MODE_NAMES[i]+("  •" if i==game.difficulty else "")
 	if state=="settings":
 		for key in ["Music","Sound Effects"]:
 			if buttons.has(key): buttons[key].text = "ON" if game.opts[key] else "OFF"
@@ -131,6 +135,14 @@ func button(id:String,txt:String,rect:Rect2,action:Callable,primary:bool=false) 
 func screen(state:String) -> void:
 	if is_instance_valid(game): game.set_screen(state)
 
+func level_difficulty(mode:int) -> void:
+	game.choose_difficulty(mode)
+	build_controls()
+
+func select_skin(id:String) -> void:
+	game.choose_skin(id)
+	build_controls()
+
 func toggle_sound(key:String) -> void:
 	game.opts[key]=not game.opts[key]
 	game.apply_music()
@@ -147,13 +159,34 @@ func build_controls() -> void:
 	buttons.clear()
 	match shown:
 		"home":
-			button("Play","CLIMB THE TOWER",Rect2(94,430,404,62),func():screen("modes"),true)
+			button("Play","ENDLESS",Rect2(94,430,194,62),func():screen("modes"),true)
+			button("Levels","LEVELS",Rect2(304,430,194,62),func():screen("levels"),true)
 			button("Settings","SETTINGS",Rect2(94,506,194,52),func():screen("settings"))
 			button("Quit","EXIT GAME",Rect2(304,506,194,52),func():get_tree().quit())
+			button("Skins","SKINS",Rect2(94,570,194,42),func():screen("skins"))
+		"skins":
+			button("Back","BACK",Rect2(60,60,144,46),func():screen("home"))
+			for i in game.StarWallet.PRICES.keys().size():
+				var id: String=game.StarWallet.PRICES.keys()[i]
+				button("Skin"+id,game.skin_action_label(id),Rect2(96+i*286,492,210,49),select_skin.bind(id),game.wallet.selected!=id and id not in game.wallet.owned)
+				buttons["Skin"+id].disabled=game.wallet.selected==id
+				buttons["Skin"+id].add_theme_color_override("font_disabled_color",Color("#f7e0a5"))
+				buttons["Skin"+id].add_theme_stylebox_override("disabled",make_style(Color("#1e4251"),Color("#6cae9c"),12,1))
 		"modes":
 			for i in 3:
 				button("Mode"+str(i),"BEGIN" if not game.saved_runs.has(i) else "SAVED RUN",Rect2(102+i*370,476,336,54),game.enter_mode.bind(i),true)
 			button("Back","BACK",Rect2(60,60,144,46),func():screen("home"))
+		"levels":
+			button("Back","BACK",Rect2(60,60,144,46),func():screen("home"))
+			for i in 3:
+				button("LevelDifficulty"+str(i),MODE_NAMES[i],Rect2(360+i*190,156,180,45),level_difficulty.bind(i),i==game.difficulty)
+				button("Level"+str(i+1),"PLAY LEVEL" if i+1<=game.level_unlocked else "LOCKED",Rect2(117+i*370,484,306,57),game.start_level.bind(i+1),i+1<=game.level_unlocked)
+				buttons["Level"+str(i+1)].disabled=i+1>game.level_unlocked
+		"level_complete":
+			if game.active_level<game.LEVEL_COUNT:
+				button("NextLevel","NEXT LEVEL",Rect2(910,420,286,60),game.start_level.bind(game.active_level+1),true)
+			button("RetryLevel","RETRY",Rect2(910,494,286,53),game.start_run)
+			button("Levels","LEVEL SELECT",Rect2(910,558,286,53),func():screen("levels"))
 		"continue":
 			button("Continue","CONTINUE CLIMB",Rect2(131,450,438,58),game.resume_saved_run,true)
 			button("NewGame","NEW GAME",Rect2(131,522,438,58),game.start_run)
@@ -191,7 +224,8 @@ func _input(event:InputEvent) -> void:
 			match shown:
 				"play": screen("pause")
 				"pause": screen("play")
-				"modes","settings","out": screen("home")
+				"modes","settings","out","levels","skins": screen("home")
+				"level_complete": screen("levels")
 				"continue": screen("modes")
 			get_viewport().set_input_as_handled()
 			return
@@ -244,9 +278,14 @@ func stat(rect:Rect2,label:String,value:String,color:Color=GOLD) -> void:
 
 func hero(x:float,y:float,zoom:float) -> void:
 	var wobble:=sin(elapsed*2.2)*5
-	draw_texture_rect(GLOW,Rect2(x-170*zoom,y-190*zoom,340*zoom,340*zoom),false,Color(1,.65,.27,.80))
+	var tint:=Color.WHITE
+	var glow:=Color(1,.65,.27,.80)
+	if is_instance_valid(game):
+		tint=game.skin_tint()
+		glow=Color(game.skin_glow(),.80)
+	draw_texture_rect(GLOW,Rect2(x-170*zoom,y-190*zoom,340*zoom,340*zoom),false,glow)
 	draw_texture_rect(STONE,Rect2(x-170*zoom,y+56*zoom,340*zoom,177*zoom),false)
-	draw_texture_rect(LANTERN,Rect2(x-85*zoom,y-133*zoom+wobble,170*zoom,190*zoom),false)
+	draw_texture_rect(LANTERN,Rect2(x-85*zoom,y-133*zoom+wobble,170*zoom,190*zoom),false,tint)
 
 func home() -> void:
 	box(Rect2(52,55,512,566),Color(.029,.070,.11,.91),Color("#826d50"),22)
@@ -266,12 +305,33 @@ func home() -> void:
 	box(Rect2(884,503,294,96),Color("#102937"),Color("#806749"),13)
 	eyebrow("DESKTOP EDITION",Vector2(904,533))
 	write("Mouse + keyboard",Vector2(904,568),22)
+	box(Rect2(304,570,194,42),Color("#112c3b"),Color("#806749"),11)
+	draw_texture_rect(STAR,Rect2(316,579,23,23),false)
+	centered("%d STARS"%game.star_wallet,Vector2(413,597),17,GOLD,BODY)
 	centered("DRAG TO AIM  ·  A / D TO JUMP  ·  F11 FULLSCREEN",Vector2(640,674),13,MUTED,BODY)
+
+func skins() -> void:
+	header("LANTERN SKINS","Make the climb your own. Cosmetic changes apply in every mode.")
+	box(Rect2(498,154,284,47),Color("#112c3b"),Color("#b5955c"),13)
+	draw_texture_rect(STAR,Rect2(513,164,26,26),false)
+	centered("WALLET  %d STARS"%game.star_wallet,Vector2(652,184),20)
+	var ids:Array=game.StarWallet.PRICES.keys()
+	for i in ids.size():
+		var id:String=ids[i]
+		var x:=76.0+i*286.0
+		var color:Color=game.skin_glow(id)
+		box(Rect2(x,224,250,341),PANEL,color if game.wallet.selected==id else Color("#776953"),16,2 if game.wallet.selected==id else 1)
+		centered(id.to_upper(),Vector2(x+125,266),27)
+		draw_texture_rect(GLOW,Rect2(x+42,291,166,151),false,Color(color,.7))
+		draw_texture_rect(LANTERN,Rect2(x+79,302,92,105),false,game.skin_tint(id))
+		var info:="FREE" if id=="Gold" else ("OWNED" if id in game.wallet.owned else "%d STARS"%int(game.StarWallet.PRICES[id]))
+		centered(info,Vector2(x+125,458),15,color,BODY)
+	centered(game.skin_notice,Vector2(640,625),18,GOLD,BODY)
 
 func modes() -> void:
 	header("CHOOSE YOUR CHALLENGE","Each difficulty has its own saved run.")
 	for i in 3:
-		var x:=80.0+i*370.0
+		var x:float=95.0+i*370.0
 		var tint:Color=MODE_COLORS[i]
 		box(Rect2(x,181,380,376),PANEL,tint.darkened(.38),18)
 		eyebrow("DIFFICULTY  0"+str(i+1),Vector2(x+24,223))
@@ -283,6 +343,22 @@ func modes() -> void:
 		write("Water speed",Vector2(x+24,423),14,MUTED,BODY)
 		for j in 3:
 			box(Rect2(x+160+j*54,410,43,13),tint if j<=i else Color("#213946"),Color("#385560"),4,0)
+
+func levels() -> void:
+	header("ASCEND THE TOWER","Three 30-floor challenges. Choose your water difficulty.")
+	for i in game.LEVEL_COUNT:
+		var x:float=95.0+i*370.0
+		var unlocked:bool=i+1<=game.level_unlocked
+		var tint:=GOLD if unlocked else MUTED.darkened(.22)
+		box(Rect2(x,220,350,352),PANEL,tint.darkened(.32),18)
+		draw_texture_rect(BELL,Rect2(x+24,246,55,91),false,Color.WHITE if unlocked else Color(.44,.51,.56,.9))
+		eyebrow("LEVEL  0"+str(i+1),Vector2(x+99,266))
+		write(game.LEVEL_NAMES[i],Vector2(x+99,303),23,tint)
+		write("30 FLOORS  ·  "+game.LEVEL_MECHANICS[i],Vector2(x+24,361),15,MUTED,BODY)
+		rule(x+24,x+326,381)
+		write(game.level_record_text(i+1),Vector2(x+24,414),15,tint,BODY)
+		write("Unlocked" if unlocked else "Locked",Vector2(x+24,447),15,TEAL if unlocked else MUTED,BODY)
+	centered("Progress unlocks the next level. Every retry starts at the base.",Vector2(640,619),16,MUTED,BODY)
 
 func resume_menu() -> void:
 	header("RESUME YOUR CLIMB","Your progress is saved separately for every difficulty.")
@@ -323,17 +399,18 @@ func intro_sides() -> void:
 func running(state:String) -> void:
 	box(Rect2(54,20,358,672),Color(.025,.072,.112,.94),Color("#9b7a4d"),18)
 	eyebrow("BELL TOWER BOUNCE",Vector2(83,65))
-	write(MODE_NAMES[game.difficulty]+" MODE",Vector2(83,103),28,MODE_COLORS[game.difficulty])
-	stat(Rect2(82,126,302,91),"CURRENT HEIGHT","%d m"%roundi(game.score_visual))
+	write(("LEVEL %d · "%game.active_level if game.active_level>0 else "")+MODE_NAMES[game.difficulty]+" MODE",Vector2(83,103),23 if game.active_level>0 else 28,MODE_COLORS[game.difficulty])
+	stat(Rect2(82,126,302,91),"FLOOR" if game.active_level>0 else "CURRENT HEIGHT","%d / %d"%[game.tier,game.LEVEL_FLOORS] if game.active_level>0 else "%d m"%roundi(game.score_visual))
 	stat(Rect2(82,229,146,91),"STARS",str(game.stars),TEAL)
-	stat(Rect2(238,229,146,91),"BEST",str(maxi(game.best,game.peak))+" m")
+	stat(Rect2(238,229,146,91),"TIME" if game.active_level>0 else "BEST",game.level_time_text(game.run_time) if game.active_level>0 else str(maxi(game.best,game.peak))+" m")
+	if game.combo>=2: centered("COMBO x%d"%game.combo,Vector2(233,346),21,GOLD)
 	eyebrow("LANTERN STATUS",Vector2(82,367))
 	rule(82,384,380)
 	write("BOOST READY" if game.boost else "BOOST USED",Vector2(82,417),23,TEAL if game.boost else MUTED)
 	var remaining:float=maxf(0.0,float(game.WATER_MODES[game.difficulty].x)-game.run_time)
-	write("Water rises in %.1fs"%remaining if remaining>0 else "Water rising",Vector2(82,449),15,MUTED,BODY)
+	write("Water stopped" if state=="level_complete" else "Water rises in %.1fs"%remaining if remaining>0 else "Water rising",Vector2(82,449),15,MUTED,BODY)
 	draw_texture_rect(GLOW,Rect2(126,455,210,210),false,Color(1,.65,.23,.55))
-	draw_texture_rect(LANTERN,Rect2(181,493+sin(elapsed*2.8)*4,104,118),false)
+	draw_texture_rect(LANTERN,Rect2(181,493+sin(elapsed*2.8)*4,104,118),false,game.skin_tint())
 	box(Rect2(868,20,358,672),Color(.025,.072,.112,.94),Color("#9b7a4d"),18)
 	eyebrow("CLIMBER'S GUIDE",Vector2(900,65))
 	if state=="play":
@@ -346,9 +423,19 @@ func running(state:String) -> void:
 			write(actions[i][1],Vector2(900,y+29),14,MUTED,BODY)
 	elif state=="pause":
 		write("PAUSED",Vector2(900,130),39)
-		write("Your climb is saved.",Vector2(900,176),18,MUTED,BODY)
+		write("Retry starts at the base." if game.active_level>0 else "Your climb is saved.",Vector2(900,176),18,MUTED,BODY)
 		write("Resume whenever you're ready.",Vector2(900,206),15,MUTED,BODY)
 		draw_texture_rect(BELL,Rect2(1010,231,80,134),false)
+	elif state=="level_complete":
+		write("LEVEL COMPLETE",Vector2(900,126),29,GOLD)
+		write("30 / 30 floors cleared",Vector2(900,165),18,TEAL,BODY)
+		rule(900,1193,187)
+		eyebrow("STARS",Vector2(900,219))
+		write(str(game.stars),Vector2(900,258),32)
+		eyebrow("FINISH TIME",Vector2(1023,219))
+		write(game.level_time_text(game.run_time),Vector2(1023,258),27)
+		write("All levels cleared!" if game.active_level==game.LEVEL_COUNT else "Level %d unlocked!"%(game.active_level+1),Vector2(900,330),22,TEAL)
+		write("Progress saved",Vector2(900,360),15,MUTED,BODY)
 	else:
 		write("LANTERN OUT",Vector2(900,130),34)
 		write("The water caught up.",Vector2(900,176),16,MUTED,BODY)
@@ -363,9 +450,11 @@ func _draw() -> void:
 		"intro": intro_sides()
 		"home": home()
 		"modes": modes()
+		"levels": levels()
 		"continue": resume_menu()
 		"settings": settings()
-		"play","pause","out": running(current())
-	if current() in ["intro","play","pause","out"]:
+		"skins": skins()
+		"play","pause","out","level_complete": running(current())
+	if current() in ["intro","play","pause","out","level_complete"]:
 		box(FIELD.grow(5),Color(0,0,0,0),Color("#e5bb72"),7,2)
 	draw_set_transform(Vector2.ZERO)
