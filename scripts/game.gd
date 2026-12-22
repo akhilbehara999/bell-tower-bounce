@@ -1,5 +1,7 @@
 extends Node2D
 
+signal story_replay_requested
+
 const W := 450.0
 const H := 800.0
 const G := 980.0
@@ -18,6 +20,7 @@ const WATER_MODES := [
 	Vector4(5.0,39.0,101.0,195.0)
 ]
 const FOOT_REACH := 17.0
+const WALL_LEDGE_GAP := 12.0 # Art only; does not extend the collidable span.
 const TAP_MAX_TIME := 0.18
 const POINTER_DRAG_DISTANCE := 12.0
 const AIM_TUTORIAL_PEAK := 4
@@ -128,6 +131,8 @@ var motion_clock := 0.0
 var screen_age := 1.0
 var previous_screen := "home"
 var saved_runs := {}
+# If an existing slot is unreadable, its run ID is unknown: defer cleanup.
+var wallet_unreadable_slots := {}
 var switch_motion := {}
 var feedback_rect := Rect2()
 var feedback_age := 1.0
@@ -192,10 +197,12 @@ func _ready() -> void:
 		tex["ref_"+id] = load(res)
 	for id in ["stone","stone-right","spring","bell","star","lantern"]:
 		tex[id] = tex["ref_"+id]
+	tex["stone-floating"] = load("res://art/reference/stone-floating.png")
 	tex.unlit = tex.lantern
 	rig.setup(tex.lantern,preload("res://art/reference/lantern-standing.png"))
 	floor_edges.stone = sample_floor_edge(tex.stone)
 	floor_edges["stone-right"] = sample_floor_edge(tex["stone-right"])
+	floor_edges["stone-floating"] = sample_floor_edge(tex["stone-floating"])
 	gold_button = load("res://art/button-gold.svg")
 	font = load("res://art/title.ttf")
 	sans = load("res://art/body.ttf")
@@ -333,6 +340,7 @@ func set_screen(screen:String) -> void:
 	if screen=="play": reset_action_effects()
 	if screen in ["home","levels","modes","continue"]: active_level=0
 	state = screen
+	prune_wallet_claims()
 	if state == "skins": skin_notice = "Earn stars while climbing."
 	if state == "out":
 		defeat_time = 0.0
@@ -989,13 +997,13 @@ func collect_pickup(item:Dictionary) -> bool:
 	var amount := 1
 	if item.kind=="star":
 		if wallet_run_id.is_empty(): begin_wallet_run()
-		# Commit the global credit before marking this pickup taken in the slot.
-		amount=wallet.claim(wallet_run_id,item,2 if combo>=3 else 1)
-		if amount==0: return false
 		var claim_key:String=wallet.pickup_key(item)
 		if run_claims_counted.has(claim_key):
 			item.taken=true
 			return false
+		# Commit the global credit before marking this pickup taken in the slot.
+		amount=wallet.claim(wallet_run_id,item,2 if combo>=3 else 1)
+		if amount==0: return false
 		run_claims_counted[claim_key]=true
 	item.taken=true
 	stars += amount
@@ -1116,6 +1124,9 @@ func button(id:String,txt:String,x:float,y:float,w:float,h:float,action:Callable
 func action_home() -> void:
 	set_screen("home")
 
+func request_story_replay() -> void:
+	if state=="settings": story_replay_requested.emit()
+
 func ref_box(x:float,y:float,w:float,h:float) -> Rect2:
 	return Rect2(x*W/941.0,y*H/1672.0,w*W/941.0,h*H/1672.0)
 
@@ -1150,14 +1161,38 @@ func menu_scale() -> Vector2:
 func slot_path(mode:int) -> String:
 	return "user://bell_tower_mode_%d.cfg" % mode
 
+func slot_wallet_run_id(data:Dictionary,mode:int) -> String:
+	var id:=str(data.get("wallet_run_id",""))
+	return wallet.legacy_run_id(mode) if id.is_empty() else id
+
+func prune_wallet_claims() -> bool:
+	# Never guess the identity of an existing, unreadable slot. Cleanup can
+	# resume once that slot has been read, replaced, or removed successfully.
+	if not wallet_unreadable_slots.is_empty(): return false
+	var keep:Dictionary={}
+	for mode in saved_runs:
+		keep[slot_wallet_run_id(saved_runs[mode],int(mode))]=true
+	if state in ["play","pause"] and not wallet_run_id.is_empty():
+		keep[wallet_run_id]=true
+	return wallet.prune_claims(keep)
+
 func load_run_slots() -> void:
 	saved_runs.clear()
+	wallet_unreadable_slots.clear()
 	for mode in MODE_NAMES.size():
 		var cfg := ConfigFile.new()
-		if cfg.load(slot_path(mode))!=OK: continue
+		var path:=slot_path(mode)
+		var err:=cfg.load(path)
+		if err!=OK:
+			if err!=ERR_FILE_NOT_FOUND or FileAccess.file_exists(path):
+				wallet_unreadable_slots[mode]=true
+			continue
 		var data:Variant = cfg.get_value("run","snapshot",{})
 		if valid_run(data,mode):
 			saved_runs[mode]=data
+		else:
+			wallet_unreadable_slots[mode]=true
+	prune_wallet_claims()
 
 func valid_run(data:Variant,mode:int) -> bool:
 	if not data is Dictionary or data.get("version",0)!=1 or data.get("mode",-1)!=mode: return false
@@ -1197,11 +1232,26 @@ func persist_run() -> void:
 	var tmp := target+".tmp"
 	if cfg.save(tmp)==OK:
 		var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp),ProjectSettings.globalize_path(target))
-		if err==OK: saved_runs[difficulty]=data
+		if err==OK:
+			saved_runs[difficulty]=data
+			wallet_unreadable_slots.erase(difficulty)
+			# Slot first, ledger second: an older resumable snapshot must
+			# never lose the claims which prevent duplicate awards.
+			prune_wallet_claims()
 
 func remove_run_slot(mode:int) -> void:
+	var path:=slot_path(mode)
+	if FileAccess.file_exists(path):
+		if DirAccess.remove_absolute(ProjectSettings.globalize_path(path))!=OK:
+			# The old snapshot remains authoritative and may still be resumed.
+			return
+	else:
+		# An access error must not be read as an absent slot.
+		var missing:=ConfigFile.new()
+		if missing.load(path)!=ERR_FILE_NOT_FOUND: return
 	saved_runs.erase(mode)
-	if FileAccess.file_exists(slot_path(mode)): DirAccess.remove_absolute(ProjectSettings.globalize_path(slot_path(mode)))
+	wallet_unreadable_slots.erase(mode)
+	prune_wallet_claims()
 
 func choose_difficulty(mode:int) -> void:
 	difficulty = clampi(mode,0,2)
@@ -1234,8 +1284,7 @@ func resume_saved_run() -> void:
 	peak=int(data.peak)
 	stars=int(data.stars)
 	combo=maxi(0,int(data.get("combo",0)))
-	wallet_run_id=str(data.get("wallet_run_id",""))
-	if wallet_run_id.is_empty(): wallet_run_id=wallet.legacy_run_id(difficulty)
+	wallet_run_id=slot_wallet_run_id(data,difficulty)
 	var counted:Variant=data.get("run_claims_counted",{})
 	run_claims_counted=counted.duplicate() if counted is Dictionary else {}
 	score_visual=float(peak)
@@ -1340,6 +1389,7 @@ func build_ui() -> void:
 				b.tooltip_text = key + ": " + b.text
 				b.pressed.connect(toggle.bind(key,b))
 			skin_button("Done","DONE",ref_box(76,996,789,158),action_home)
+			button("ReplayStory","REPLAY STORY",212,576,208,56,request_story_replay,false,17)
 		"play":
 			var rect := ref_box(805,22,113,108)
 			rect.position.y += safe.x
@@ -1423,6 +1473,14 @@ func render_level_bats() -> void:
 		draw_circle(at+Vector2(-2.5,-1.5),1.4,BAT_WARNING_COLOR)
 		draw_circle(at+Vector2(2.5,-1.5),1.4,BAT_WARNING_COLOR)
 
+# Select the art using the actual ledge edges, not its center alone.
+# Moving ledges are always free-standing, avoiding an art swap in motion.
+func platform_art(a:Node2D) -> String:
+	if a.motion_amplitude>0.0: return "stone-floating"
+	if a.position.x-a.width*0.5<=WALL_LEDGE_GAP: return "stone"
+	if a.position.x+a.width*0.5>=W-WALL_LEDGE_GAP: return "stone-right"
+	return "stone-floating"
+
 func render_platform(a:Node2D) -> void:
 	var y := a.position.y-camera
 	if a.broken or y<-110 or y>view_h+45: return
@@ -1436,7 +1494,7 @@ func render_platform(a:Node2D) -> void:
 	var wobble := sin(run_time*90.0)*2.5 if a.warning>=0.0 else 0.0
 	var r := Rect2(a.position.x-a.width/2.0+wobble,y-4,a.width,clampf(a.width*0.58,35,100))
 	if not a.sprite_only:
-		sprite("stone" if a.position.x<W*0.5 else "stone-right",r,Color(1,0.73,0.55) if a.warning>=0 else Color.WHITE)
+		sprite(platform_art(a),r,Color(1,0.73,0.55) if a.warning>=0 else Color.WHITE)
 	if a.kind=="crack":
 		var color := Color("#f09758") if a.warning>=0.0 else Color("#7c4c33")
 		draw_polyline(PackedVector2Array([r.position+Vector2(r.size.x*0.55,2),r.position+Vector2(r.size.x*0.48,11),r.position+Vector2(r.size.x*0.54,16),r.position+Vector2(r.size.x*0.42,27)]),color,2.0,true)
@@ -1507,7 +1565,7 @@ func sample_floor_edge(art:Texture2D) -> PackedFloat32Array:
 
 func idle_floor_offset() -> float:
 	if ground==null or ground.kind=="spring": return 0.0
-	var key := "stone" if ground.position.x<W*0.5 else "stone-right"
+	var key := platform_art(ground)
 	var prof:PackedFloat32Array = floor_edges.get(key,PackedFloat32Array())
 	if prof.is_empty(): return 0.0
 	var relative := clampf((p.x-ground.position.x)/ground.width+0.5,0.0,1.0)*float(prof.size()-1)

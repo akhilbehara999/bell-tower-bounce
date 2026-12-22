@@ -58,6 +58,21 @@ func commit() -> bool:
 	# never separate partial balance and dedup data.
 	return DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp),ProjectSettings.globalize_path(PATH))==OK
 
+## Remove only ledger rows that the caller has established cannot be resumed.
+## Balance, owned skins and selected skin are never modified by housekeeping.
+func prune_claims(keep:Dictionary) -> bool:
+	if not writable: return false
+	var retained:Dictionary = {}
+	for run_id in claims:
+		if keep.has(run_id): retained[run_id]=claims[run_id]
+	if retained.size()==claims.size(): return true
+	var previous:Dictionary=claims
+	claims=retained
+	if commit(): return true
+	# Keep every prior claim if the atomic wallet replacement fails.
+	claims=previous
+	return false
+
 func fresh_run_id() -> String:
 	return Crypto.new().generate_random_bytes(16).hex_encode()
 

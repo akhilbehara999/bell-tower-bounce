@@ -4,7 +4,7 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 
 ## Downloads
 
-[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.1.0 is available for all four platforms below. The latest campaign, skin shop and gameplay refinements are source-only for now; the downloads below remain v1.1.0. Android requires Android 7.0 or newer.
+[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. See the latest release for the current Android and Windows builds. Android requires Android 7.0 or newer.
 
 | Platform | Recommended build |
 |---|---|
@@ -13,7 +13,7 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 | Android (compatible Intel/AMD devices and emulators) | [Download x86_64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-x86_64.apk) |
 | Windows 10/11 (64-bit) | [Download v1.1.0 EXE](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Windows-x64.exe) |
 
-**Android test-build migration:** The public release uses a new release signing certificate. Uninstall the earlier private test APK before installation; game progress may be reset. All three new APKs share the same certificate.
+**Android updates:** Version 1.2.0 uses the same package and signing certificate as public v1.1.0. The older private v1.0.0 test APK uses a different certificate and may require uninstalling first (which may reset progress).
 
 ## Screenshots
 
@@ -45,7 +45,8 @@ Actual in-game captures from the released v1.1.0 Godot mobile portrait and deskt
 - Brief hit freeze, world-only shake and a rising, fading PERFECT! effect.
 - No health bar: survive the water and avoid being knocked off the platforms.
 - Original relaxing soundtrack and matching sound effects, independently toggleable.
-- A first-launch animated story, recurring AK Games and game title splashes, and no story replay.
+- A fully code-rendered procedural 3D introduction: bronze bell, Gothic stonework, moonlight, flood water, glowing lantern, four camera-driven story scenes, Skip and Replay Story in Settings (2s studio, 12s story, 2s title).
+- Floating ledges have dedicated stone artwork; wallet claims are safely pruned after finished runs without changing owned skins or balance.
 - Full-height mobile portrait layout plus a separate landscape desktop interface.
 
 ## Controls
@@ -72,7 +73,7 @@ XDG_DATA_HOME=/tmp/bell-levels-qa godot --headless --path . --script qa/test_lev
 XDG_DATA_HOME=/tmp/bell-hard-qa godot --headless --path . --script qa/test_levels.gd -- --all-hard
 ```
 
-Additional QA covers first-launch behavior, saved difficulty slots, audio controls, animation timing, desktop controls, moving platforms, wind and bats. Use separate isolated user-data directories for each QA script. The source update passed 53 gameplay checks and 138 campaign checks, including all 90 floors on Hard. Desktop captures can be generated with `qa/test_desktop.gd` in an appropriate graphical environment. Exported binaries should be tested on target hardware before calling them production-verified.
+Additional QA covers first-launch behavior, saved difficulty slots, audio controls, animation timing, desktop controls, moving platforms, wind and bats. Use separate isolated user-data directories for each QA script. The source update passed 53 gameplay checks 138 campaign checks, and 35 wallet cleanup checks, including all 90 floors on Hard. Desktop captures can be generated with `qa/test_desktop.gd` in an appropriate graphical environment. Exported binaries should be tested on target hardware before calling them production-verified.
 
 ## Credits
 

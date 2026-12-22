@@ -7,7 +7,7 @@ func shot(name:String) -> void:
 	assert(im.get_width()>=960 and im.get_height()>=540)
 	var output:=OS.get_environment("BELL_DESKTOP_ARTIFACTS")
 	if output.is_empty(): output=ProjectSettings.globalize_path("user://desktop-captures")
-	DirAccess.make_dir_recursive_absolute(output)
+	assert(DirAccess.make_dir_recursive_absolute(output)==OK)
 	assert(im.save_png(output.path_join(name))==OK)
 func press(shell,id:String) -> void:
 	assert(shell.buttons.has(id),id)

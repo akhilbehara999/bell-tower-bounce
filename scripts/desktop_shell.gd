@@ -31,18 +31,19 @@ var elapsed := 0.0
 var layout_origin := Vector2.ZERO
 var layout_scale := 1.0
 var fullscreen := false
+var intro_exit_age := 1.0
 
 func _ready() -> void:
 	display_root = Node2D.new()
 	add_child(display_root)
 	container = SubViewportContainer.new()
 	container.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	container.position = FIELD.position
-	container.size = Vector2(450,800)
-	container.scale = Vector2.ONE*.84
+	container.position = Vector2.ZERO
+	container.size = SIZE
+	container.scale = Vector2.ONE
 	display_root.add_child(container)
 	world = SubViewport.new()
-	world.size = Vector2i(450,800)
+	world.size = Vector2i(SIZE)
 	world.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	container.add_child(world)
 	boot = preload("res://scenes/Boot.tscn").instantiate()
@@ -62,15 +63,32 @@ func layout() -> void:
 	display_root.position = layout_origin
 	display_root.scale = Vector2.ONE*layout_scale
 
+func intro_active() -> bool:
+	return is_instance_valid(boot) and not boot.completed
+
 func current() -> String:
-	return str(game.state) if is_instance_valid(game) else "intro"
+	return str(game.state) if is_instance_valid(game) and not intro_active() else "intro"
+
+func layout_intro_view(active:bool) -> void:
+	# The cinematic uses the whole landscape viewport. Gameplay always
+	# switches back to the original 450x800 physics viewport.
+	var extent:=SIZE if active else Vector2(450,800)
+	var offset:=Vector2.ZERO if active else FIELD.position
+	var scale_factor:=1.0 if active else .84
+	container.position=offset
+	container.scale=Vector2.ONE*scale_factor
+	container.size=extent
+	world.size=Vector2i(extent)
 
 func _process(dt:float) -> void:
 	elapsed += dt
-	if not is_instance_valid(game) and is_instance_valid(boot.game): game = boot.game
+	intro_exit_age += dt
+	if not is_instance_valid(game) and is_instance_valid(boot) and is_instance_valid(boot.game): game = boot.game
 	var state := current()
 	container.visible = state in ["intro","play","pause","out","level_complete"]
 	if state!=shown:
+		layout_intro_view(state=="intro")
+		if shown=="intro" and state=="home": intro_exit_age=0.0
 		shown=state
 		build_controls()
 	if state=="levels":
@@ -81,6 +99,7 @@ func _process(dt:float) -> void:
 		for key in ["Music","Sound Effects"]:
 			if buttons.has(key): buttons[key].text = "ON" if game.opts[key] else "OFF"
 		if buttons.has("Window"): buttons.Window.text = "FULLSCREEN" if fullscreen else "WINDOWED"
+	controls.modulate.a=smoothstep(0.0,0.26,intro_exit_age) if state=="home" else 1.0
 	queue_redraw()
 
 func box(rect:Rect2,fill:Color=PANEL,border:Color=Color("#aa8554"),radius:int=15,width:int=1) -> void:
@@ -196,7 +215,8 @@ func build_controls() -> void:
 			button("Music","ON",Rect2(818,274,176,49),toggle_sound.bind("Music"))
 			button("Sound Effects","ON",Rect2(818,358,176,49),toggle_sound.bind("Sound Effects"))
 			button("Window","WINDOWED",Rect2(818,442,176,49),toggle_window)
-			button("Done","DONE",Rect2(478,554,324,58),func():screen("home"),true)
+			button("ReplayStory","REPLAY STORY",Rect2(286,554,294,58),game.request_story_replay)
+			button("Done","DONE",Rect2(700,554,294,58),func():screen("home"),true)
 		"play":
 			button("Pause","PAUSE  ·  ESC",Rect2(910,566,286,58),func():screen("pause"))
 			button("Window","FULLSCREEN  ·  F11",Rect2(910,636,286,48),toggle_window)
@@ -208,7 +228,7 @@ func build_controls() -> void:
 			button("Retry","CLIMB AGAIN",Rect2(910,395,286,60),game.start_run,true)
 			button("Home","RETURN HOME",Rect2(910,469,286,53),func():screen("home"))
 		"intro":
-			button("Window","F11  FULLSCREEN",Rect2(928,630,262,48),toggle_window)
+			pass
 
 func _input(event:InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -216,9 +236,10 @@ func _input(event:InputEvent) -> void:
 			toggle_window()
 			get_viewport().set_input_as_handled()
 			return
-		if not is_instance_valid(game):
-			if boot.phase=="story" and boot.clock>=1.0 and event.keycode in [KEY_SPACE,KEY_ENTER,KEY_ESCAPE]:
-				boot.start_title.call_deferred()
+		if intro_active():
+			if event.keycode in [KEY_SPACE,KEY_ENTER,KEY_ESCAPE]:
+				boot.request_skip()
+				get_viewport().set_input_as_handled()
 			return
 		if event.keycode==KEY_ESCAPE:
 			match shown:
@@ -238,8 +259,10 @@ func _input(event:InputEvent) -> void:
 			return
 	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
 		var local:Vector2=(event.position-layout_origin)/layout_scale
-		if not is_instance_valid(game):
-			if not event.pressed and FIELD.has_point(local) and boot.phase=="story" and boot.clock>=1.0: boot.start_title.call_deferred()
+		if intro_active():
+			if Rect2(Vector2.ZERO,SIZE).has_point(local):
+				if not event.pressed and boot.pointer_skips(local): boot.request_skip()
+				get_viewport().set_input_as_handled()
 			return
 		if shown=="play" and ((event.pressed and FIELD.has_point(local)) or (not event.pressed and game.pointer==-1)):
 			var at:Vector2=(local-FIELD.position)/.84
@@ -382,20 +405,6 @@ func settings() -> void:
 		write(["Music","Sound effects","Display mode"][i],Vector2(286,y+22),25)
 		write(["Background soundtrack","Bell, jump and water effects","Switch between windowed and fullscreen"][i],Vector2(286,y+48),14,MUTED,BODY)
 
-func intro_sides() -> void:
-	box(Rect2(54,60,345,600),Color(.025,.072,.112,.83),Color("#796a50"),19)
-	eyebrow("A K   G A M E S",Vector2(90,121))
-	write("THE",Vector2(90,235),60)
-	write("LAST",Vector2(90,318),68)
-	write("LIGHT",Vector2(90,402),73)
-	rule(90,361,443)
-	write("The story of a small lantern",Vector2(90,486),16,MUTED,BODY)
-	write("in a tower swallowed by water.",Vector2(90,512),16,MUTED,BODY)
-	box(Rect2(876,60,346,600),Color(.025,.072,.112,.80),Color("#796a50"),19)
-	hero(1048,332,.91)
-	centered("THE TOWER AWAITS",Vector2(1048,518),24)
-	centered("Live cinematic",Vector2(1048,551),15,MUTED,BODY)
-
 func running(state:String) -> void:
 	box(Rect2(54,20,358,672),Color(.025,.072,.112,.94),Color("#9b7a4d"),18)
 	eyebrow("BELL TOWER BOUNCE",Vector2(83,65))
@@ -444,10 +453,12 @@ func running(state:String) -> void:
 		eyebrow("TRY ANOTHER CLIMB",Vector2(900,345))
 
 func _draw() -> void:
+	if current()=="intro":
+		draw_rect(get_viewport_rect(),Color("#071625"))
+		return
 	bg()
 	draw_set_transform(layout_origin,0,Vector2.ONE*layout_scale)
 	match current():
-		"intro": intro_sides()
 		"home": home()
 		"modes": modes()
 		"levels": levels()
@@ -458,3 +469,5 @@ func _draw() -> void:
 	if current() in ["intro","play","pause","out","level_complete"]:
 		box(FIELD.grow(5),Color(0,0,0,0),Color("#e5bb72"),7,2)
 	draw_set_transform(Vector2.ZERO)
+	if current()=="home" and intro_exit_age<0.26:
+		draw_rect(get_viewport_rect(),Color(0.012,0.025,0.04,1.0-smoothstep(0.0,0.26,intro_exit_age)))
