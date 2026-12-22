@@ -1,0 +1,26 @@
+name: Publish verified Windows release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-windows-release.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the prepared release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v1.1.0
+          asset=Bell-Tower-Bounce-1.1.0-Windows-x64.exe
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish,isDraft,assets,url > /tmp/release.json
+          jq -e --arg asset "$asset" '.targetCommitish == "9437b8b9f247773c722e74819895cfc38ae70003" and any(.assets[]; .name == $asset and .size > 1000000)' /tmp/release.json
+          if jq -e '.isDraft' /tmp/release.json >/dev/null; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --notes "Windows x64 is available now. The three Android builds are pending final release signing. The desktop build passed Godot gameplay, save, audio, boot and landscape-control QA. Download and run the standalone EXE; it contains the game data."
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,url,assets | jq -e '{published:(.isDraft|not),url,assets:[.assets[]|{name,size,url}]}'
