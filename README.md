@@ -4,14 +4,14 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 
 ## Downloads
 
-[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. See the latest release for the current Android and Windows builds. Android requires Android 7.0 or newer.
+[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.2.0 includes the latest campaign, skin shop, gameplay refinements, wallet cleanup and full procedural 3D cinematic. Android requires Android 7.0 or newer.
 
 | Platform | Recommended build |
 |---|---|
-| Android (most modern phones) | [Download ARM64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-arm64.apk) |
-| Android (older 32-bit phones) | [Download ARMv7 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-armv7.apk) |
-| Android (compatible Intel/AMD devices and emulators) | [Download x86_64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Android-x86_64.apk) |
-| Windows 10/11 (64-bit) | [Download v1.1.0 EXE](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.1.0/Bell-Tower-Bounce-1.1.0-Windows-x64.exe) |
+| Android (most modern phones) | [Download ARM64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Android-arm64.apk) |
+| Android (older 32-bit phones) | [Download ARMv7 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Android-armv7.apk) |
+| Android (compatible Intel/AMD devices and emulators) | [Download x86_64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Android-x86_64.apk) |
+| Windows 10/11 (64-bit) | [Download v1.2.0 EXE](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Windows-x64.exe) |
 
 **Android updates:** Version 1.2.0 uses the same package and signing certificate as public v1.1.0. The older private v1.0.0 test APK uses a different certificate and may require uninstalling first (which may reset progress).
 
