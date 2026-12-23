@@ -6,16 +6,16 @@ A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up 
 
 ## Downloads
 
-[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. The latest source includes the BTB app label and approved new icon, restored splash artwork, lighter procedural story, and improved haptics. The release links below currently point to v1.2.0. Android requires Android 7.0 or newer.
+[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.2.1 includes the BTB app label and new launcher icon, restored splash artwork, lighter procedural story, and improved haptics. Android requires Android 7.0 or newer.
 
 | Platform | Recommended build |
 |---|---|
-| Android (most modern phones) | [Download ARM64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Android-arm64.apk) |
-| Android (older 32-bit phones) | [Download ARMv7 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Android-armv7.apk) |
-| Android (compatible Intel/AMD devices and emulators) | [Download x86_64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Android-x86_64.apk) |
-| Windows 10/11 (64-bit) | [Download v1.2.0 EXE](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.0/Bell-Tower-Bounce-1.2.0-Windows-x64.exe) |
+| Android (most modern phones) | [Download ARM64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.1/BTB-1.2.1-Android-arm64.apk) |
+| Android (older 32-bit phones) | [Download ARMv7 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.1/BTB-1.2.1-Android-armv7.apk) |
+| Android (compatible Intel/AMD devices and emulators) | [Download x86_64 APK](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.1/BTB-1.2.1-Android-x86_64.apk) |
+| Windows 10/11 (64-bit) | [Download v1.2.1 EXE](https://github.com/akhilbehara999/bell-tower-bounce/releases/download/v1.2.1/BTB-1.2.1-Windows-x64.exe) |
 
-**Android updates:** Version 1.2.0 uses the same package and signing certificate as public v1.1.0. The older private v1.0.0 test APK uses a different certificate and may require uninstalling first (which may reset progress).
+**Android updates:** Version 1.2.1 uses the same package and signing certificate as public v1.1.0 and v1.2.0. The older private v1.0.0 test APK uses a different certificate and may require uninstalling first (which may reset progress).
 
 ## Screenshots
 
@@ -64,7 +64,7 @@ Actual in-game captures from the released v1.1.0 Godot mobile portrait and deskt
 2. Import `project.godot` and press F5.
 3. To preview the mobile portrait layout on a desktop, run `godot --path . -- --mobile-preview`.
 
-Portable export presets: Android ARM64, Android ARMv7, Android x86_64 and Windows x64. The Windows preset embeds the game data. Android release packages require private release signing; never add signing credentials to the repository.
+Portable export presets: Android ARM64, Android ARMv7, Android x86_64 and Windows x64. The Windows preset embeds the game data and includes the BTB icon and version information; configuring Godot's Windows resource editor may be required for custom resource export. Android release packages require private release signing; never add signing credentials to the repository.
 
 ## Verification
 
