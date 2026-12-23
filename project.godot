@@ -2,11 +2,12 @@ config_version=5
 [application]
 config/name="Bell Tower Bounce"
 run/main_scene="res://scenes/Launcher.tscn"
-boot_splash/minimum_display_time=1000
+boot_splash/minimum_display_time=500
 config/features=PackedStringArray("4.3", "GL Compatibility")
 config/auto_accept_quit=true
 config/quit_on_go_back=false
-config/icon="res://art/lantern.svg"
+config/icon="res://art/btb-icon.png"
+config/version="1.2.1"
 [display]
 window/size/viewport_width=450
 window/size/viewport_height=800

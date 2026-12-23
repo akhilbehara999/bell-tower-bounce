@@ -56,7 +56,7 @@ func resize_view()->void:
 	var dims:=get_viewport_rect().size
 	if dims==last_dims: return
 	last_dims=dims
-	var scale_factor:=minf(1.0,minf(1000.0/maxf(dims.x,1),1100.0/maxf(dims.y,1)))
+	var scale_factor:=minf(1.0,minf(560.0/maxf(dims.x,1),640.0/maxf(dims.y,1)))
 	viewport.size=Vector2i(maxi(1,roundi(dims.x*scale_factor)),maxi(1,roundi(dims.y*scale_factor)))
 
 func _process(_delta:float)->void:

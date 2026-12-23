@@ -27,6 +27,7 @@ var dust:MultiMeshInstance3D
 var rain:MultiMeshInstance3D
 var stone_blocks:Array[Transform3D]=[]
 var rng:=RandomNumberGenerator.new()
+var grain:ImageTexture
 var scene_index:=0
 var time:=0.0
 var water_y:=0.15
@@ -52,13 +53,19 @@ func procedural_material(code:String,params:Dictionary={}) -> ShaderMaterial:
 	return m
 
 func build_materials()->void:
+	# Bake inexpensive tiled grain once, instead of evaluating several 3-D
+	# procedural noise octaves for every stone/bronze pixel on every frame.
+	var noise:=FastNoiseLite.new()
+	noise.seed=290183
+	noise.frequency=.12
+	var image:=noise.get_seamless_image(128,128)
+	grain=ImageTexture.create_from_image(image)
 	stone=procedural_material("""
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 varying vec3 wp;
-float hash3(vec3 p){return fract(sin(dot(p,vec3(17.71,51.29,113.48)))*43758.5453);}
-float noise3(vec3 p){vec3 i=floor(p);vec3 f=fract(p);f=f*f*(3.0-2.0*f);
-return mix(mix(mix(hash3(i),hash3(i+vec3(1,0,0)),f.x),mix(hash3(i+vec3(0,1,0)),hash3(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash3(i+vec3(0,0,1)),hash3(i+vec3(1,0,1)),f.x),mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x),f.y),f.z);}
+uniform sampler2D grain_tex:repeat_enable,filter_linear;
+float noise3(vec3 p){return texture(grain_tex,p.xy*.078+p.z*vec2(.033,.057)).r;}
 void vertex(){wp=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz;}
 void fragment(){
 float n=noise3(wp*4.0)*.55+noise3(wp*18.0)*.3+noise3(wp*65.0)*.15;
@@ -66,13 +73,13 @@ float shade=.68+.32*noise3(wp*.7);
 vec3 base=mix(vec3(.085,.112,.14),vec3(.35,.32,.27),n)*shade;
 ALBEDO=base; ROUGHNESS=.93; SPECULAR=.18;
 }
-""")
+""",{"grain_tex":grain})
 	bronze=procedural_material("""
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx, cull_disabled;
 varying vec3 local;
-float hash3(vec3 p){return fract(sin(dot(p,vec3(11.73,57.21,89.3)))*43758.5453);}
-float noise3(vec3 p){vec3 i=floor(p);vec3 f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(mix(hash3(i),hash3(i+vec3(1,0,0)),f.x),mix(hash3(i+vec3(0,1,0)),hash3(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash3(i+vec3(0,0,1)),hash3(i+vec3(1,0,1)),f.x),mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x),f.y),f.z);}
+uniform sampler2D grain_tex:repeat_enable,filter_linear;
+float noise3(vec3 p){return texture(grain_tex,p.xy*.078+p.z*vec2(.033,.057)).r;}
 void vertex(){local=VERTEX;}
 void fragment(){
 float pits=noise3(local*34.0);float patina=noise3(local*4.3);
@@ -81,7 +88,7 @@ vec3 b=mix(vec3(.24,.091,.028),vec3(.89,.51,.17),.33+.43*patina+.12*brushing);
 b=mix(b,vec3(.11,.20,.16),smoothstep(.67,.89,patina)*.45);
 ALBEDO=b*(.82+ .18*pits); METALLIC=.73; ROUGHNESS=.29+.24*pits; SPECULAR=.65;
 }
-""")
+""",{"grain_tex":grain})
 	gold=material(Color("#c98b39"),0.68,0.33)
 	dark_metal=material(Color("#3e2b23"),0.65,0.42)
 	glass=procedural_material("""
@@ -142,16 +149,16 @@ func sphere(parent:Node3D,r:float,pos:Vector3,mat:Material,shape:Vector3=Vector3
 	var m:=SphereMesh.new()
 	m.radius=r
 	m.height=r*2.0
-	m.radial_segments=20
-	m.rings=12
+	m.radial_segments=12
+	m.rings=8
 	return mesh_node(parent,m,mat,pos,shape)
 
 func torus(parent:Node3D,r:float,tube:float,pos:Vector3,mat:Material,rot:Vector3=Vector3.ZERO,shape:Vector3=Vector3.ONE)->MeshInstance3D:
 	var m:=TorusMesh.new()
 	m.inner_radius=maxf(.001,r-tube)
 	m.outer_radius=r+tube
-	m.rings=40
-	m.ring_segments=12
+	m.rings=24
+	m.ring_segments=8
 	return mesh_node(parent,m,mat,pos,shape,rot)
 
 func cylinder(parent:Node3D,r:float,h:float,pos:Vector3,mat:Material,rot:Vector3=Vector3.ZERO,r_top:float=-1.0)->MeshInstance3D:
@@ -159,7 +166,7 @@ func cylinder(parent:Node3D,r:float,h:float,pos:Vector3,mat:Material,rot:Vector3
 	m.top_radius=r if r_top<0 else r_top
 	m.bottom_radius=r
 	m.height=h
-	m.radial_segments=24
+	m.radial_segments=16
 	return mesh_node(parent,m,mat,pos,Vector3.ONE,rot)
 
 func block(pos:Vector3,size:Vector3,angle:=0.0)->void:
@@ -341,7 +348,7 @@ func build_bell()->void:
 		Vector2(1.14,-1.91),Vector2(1.08,-1.80),Vector2(.94,-1.60),Vector2(.80,-1.39),
 		Vector2(.68,-1.14),Vector2(.58,-.89),Vector2(.49,-.69),Vector2(.42,-.50),
 		Vector2(.29,-.33),Vector2(.01,-.27)]
-	mesh_node(bell,lathe(profile,80),bronze)
+	mesh_node(bell,lathe(profile,40),bronze)
 	for band in [Vector2(.63,-.51),Vector2(.75,-.89),Vector2(1.05,-1.52),Vector2(1.33,-1.88),Vector2(1.29,-2.01)]:
 		torus(bell,band.x,.025 if band.x<1.0 else .038,Vector3(0,band.y,0),gold)
 	# Raised casting ornaments and riveted bands; integrated into the bronze surface.
@@ -384,11 +391,11 @@ func build_lantern()->void:
 	add_child(lantern)
 	var body:Array[Vector2]=[Vector2(.24,.20),Vector2(.31,.24),Vector2(.365,.34),Vector2(.38,.72),Vector2(.34,.92),Vector2(.25,.99),Vector2(.01,1.00)]
 	body.reverse()
-	mesh_node(lantern,lathe(body,48),glass)
+	mesh_node(lantern,lathe(body,32),glass)
 	var base:Array[Vector2]=[Vector2(.01,.29),Vector2(.32,.29),Vector2(.36,.26),Vector2(.37,.20),Vector2(.29,.13),Vector2(.01,.12)]
-	mesh_node(lantern,lathe(base,48),bronze)
+	mesh_node(lantern,lathe(base,32),bronze)
 	var cap:Array[Vector2]=[Vector2(.01,1.23),Vector2(.12,1.22),Vector2(.20,1.16),Vector2(.33,1.05),Vector2(.40,.98),Vector2(.39,.94),Vector2(.33,.91),Vector2(.01,.91)]
-	mesh_node(lantern,lathe(cap,48),bronze)
+	mesh_node(lantern,lathe(cap,32),bronze)
 	for band in [Vector2(.35,.26),Vector2(.36,.34),Vector2(.36,.90),Vector2(.385,.98)]:
 		torus(lantern,band.x,.025,Vector3(0,band.y,0),gold)
 	for i in 6:
@@ -444,7 +451,7 @@ func build_lighting()->void:
 	key.rotation_degrees=Vector3(-53,-25,0)
 	add_child(key)
 	bell_light=omni(self,Vector3(-2.0,12.5,2.2),Color("#ffbd64"),5.2,8.2)
-	bell_light.shadow_enabled=true
+	bell_light.shadow_enabled=false # Dynamic shadows were the largest low-end GPU cost.
 	moon_light=omni(self,Vector3(2.7,10.2,-3.45),Color("#54a9f1"),3.0,11.0)
 	fill_light=omni(self,Vector3(-1.3,5.5,3.0),Color("#ffbc75"),2.0,6.8)
 	omni(self,Vector3(-3.15,7.1,-1.5),Color("#ff9f43"),1.6,4.5)
@@ -460,8 +467,8 @@ func build_lighting()->void:
 func build_water()->void:
 	var plane:=PlaneMesh.new()
 	plane.size=Vector2(11.1,12.6)
-	plane.subdivide_width=42
-	plane.subdivide_depth=42
+	plane.subdivide_width=24
+	plane.subdivide_depth=24
 	water=mesh_node(self,plane,water_material,Vector3(0,.15,-1.3))
 	water.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -483,10 +490,10 @@ func build_particles()->void:
 	spark.height=.038
 	spark.radial_segments=6
 	spark.rings=4
-	dust=make_particle_batch(45,spark,material(Color("#fbc16a"),0,.9,1.6))
+	dust=make_particle_batch(28,spark,material(Color("#fbc16a"),0,.9,1.6))
 	var drop:=BoxMesh.new()
 	drop.size=Vector3(.013,.36,.013)
-	rain=make_particle_batch(58,drop,material(Color("#5389b0"),0,.8,.48))
+	rain=make_particle_batch(35,drop,material(Color("#5389b0"),0,.8,.48))
 
 func _ready()->void:
 	build_materials()

@@ -40,7 +40,7 @@ for i,section in enumerate(sections):
         assert 'name="Android ' in section
     if 'architectures/arm64-v8a=' in section:
         assert 'package/signed=false' in section
-        assert 'version/code=2' in section and 'version/name="1.1.0"' in section
+        assert 'version/code=4' in section and 'version/name="1.2.1"' in section
         section = section.replace('custom_template/release=""', f'custom_template/release="{sys.argv[2]}"')
         sections[i]=section
 p.write_text("[preset.".join(sections))
@@ -49,14 +49,14 @@ PY
 for spec in 'Android ARM64|arm64-v8a|arm64' 'Android ARMv7|armeabi-v7a|armv7' 'Android x86_64|x86_64|x86_64'; do
   IFS='|' read -r preset abi label <<<"$spec"
   raw="$work/$label-raw.apk"
-  apk="$output/Bell-Tower-Bounce-1.1.0-Android-$label-unsigned.apk"
+  apk="$output/BTB-1.2.1-Android-$label-unsigned.apk"
   "$GODOT_BIN" --headless --path "$work/project" --export-release "$preset" "$raw"
   test -s "$raw"
   "$tools/zipalign" -f -P 16 4 "$raw" "$apk"
   "$tools/zipalign" -c -P 16 4 "$apk"
   unzip -tq "$apk"
   "$tools/aapt" dump badging "$apk" >"$work/badging-$label.txt"
-  grep -F "package: name='com.akgames.belltowerbounce' versionCode='2' versionName='1.1.0'" "$work/badging-$label.txt"
+  grep -F "package: name='com.akgames.belltowerbounce' versionCode='4' versionName='1.2.1'" "$work/badging-$label.txt"
   grep -F "native-code: '$abi'" "$work/badging-$label.txt"
   actual_abis="$(unzip -Z1 "$apk" | sed -n 's,^lib/\([^/]*\)/.*\.so$,\1,p' | sort -u)"
   test "$actual_abis" = "$abi"

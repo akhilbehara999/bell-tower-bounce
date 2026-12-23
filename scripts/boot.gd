@@ -2,9 +2,10 @@ extends Node
 ## Studio -> first-launch story -> game title -> Home; replay keeps the same game.
 const StudioArt = preload("res://scripts/studio_art.gd")
 const IntroArt = preload("res://scripts/intro_art.gd")
-const STUDIO_TIME:=2.0
+const TitleArt = preload("res://scripts/title_splash_art.gd")
+const STUDIO_TIME:=1.0
 const STORY_TIME:=12.0
-const TITLE_TIME:=2.0
+const TITLE_TIME:=0.5
 const INTRO_SAVE:="user://bell_tower_intro.cfg"
 var clock:=0.0
 var phase:="studio"
@@ -42,8 +43,10 @@ func _ready() -> void:
 	studio=StudioArt.new()
 	layer.add_child(studio)
 	create_skip_button()
+	skip_button.hide()
 	get_viewport().size_changed.connect(layout_skip_button)
 	play_cue("bell",-12)
+	if not story_seen: prepare_story.call_deferred()
 
 func create_layer() -> void:
 	layer=CanvasLayer.new()
@@ -103,21 +106,38 @@ func clear_audio() -> void:
 		story_music.queue_free()
 		story_music=null
 
-# Reuse the procedural mesh world across the studio, story and title. This
-# avoids rebuilding the belfry or recompiling materials between each phase.
+# Build and prewarm the live story during the studio ident on first launch.
+# A hidden SubViewport still renders once its update mode is ALWAYS.
+func prepare_story() -> void:
+	if is_instance_valid(picture) or phase!="studio": return
+	picture=IntroArt.new()
+	picture.age=7.4 # Warm lantern materials and lighting before the first shot.
+	picture.hide()
+	layer.add_child(picture)
+	layer.move_child(picture,0)
+	# Render one warm-up frame, not every frame of the studio ident.
+	if is_instance_valid(picture.viewport): picture.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
+
 func show_cinematic(next_mode:String) -> void:
-	if not is_instance_valid(picture):
-		if is_instance_valid(studio):
-			picture=studio
-			studio=null
-		else:
+	if is_instance_valid(studio):
+		studio.queue_free()
+		studio=null
+	if next_mode=="story":
+		if not is_instance_valid(picture):
 			picture=IntroArt.new()
-			picture.mode=next_mode
 			layer.add_child(picture)
-	picture.modulate=Color.WHITE
-	picture.mode=next_mode
-	picture.age=0.0
-	picture.queue_redraw()
+		picture.show()
+		if is_instance_valid(picture.viewport): picture.viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS
+		picture.age=0.0
+		picture.queue_redraw()
+		skip_button.show()
+	else:
+		if is_instance_valid(picture):
+			picture.hide()
+			picture.queue_free()
+		picture=TitleArt.new()
+		layer.add_child(picture)
+		skip_button.hide()
 
 func start_story() -> void:
 	clear_audio()
@@ -180,8 +200,8 @@ func _process(delta:float) -> void:
 	clock+=delta
 	match phase:
 		"studio":
-			studio.age=clock
-			studio.modulate.a=1.0-smoothstep(1.66,STUDIO_TIME,clock)
+			studio.age=clock*3.0/STUDIO_TIME
+			studio.modulate.a=1.0-smoothstep(.90,STUDIO_TIME,clock)
 			if clock>=STUDIO_TIME:
 				if story_seen: start_title()
 				else: start_story()
@@ -195,23 +215,21 @@ func _process(delta:float) -> void:
 				story_music.volume_db=lerpf(-26.0,-13.0,smoothstep(0.0,0.65,clock))-20.0*smoothstep(11.2,STORY_TIME,clock)
 			if clock>=STORY_TIME: start_title()
 		"title":
-			picture.age=clock
+			picture.age=clock*1.90/TITLE_TIME
 			if clock>=TITLE_TIME: finish()
 
 func request_skip() -> void:
-	if completed or skip_pending: return
+	if completed or phase!="story" or skip_pending: return
 	skip_pending=true
 	skip_intro.call_deferred()
 
 func skip_intro() -> void:
 	skip_pending=false
-	if completed: return
-	if phase=="studio" and not story_seen: remember_story()
-	if phase=="title": finish()
-	else: start_title()
+	if completed or phase!="story": return
+	start_title()
 
 func pointer_skips(at:Vector2) -> bool:
-	return is_instance_valid(skip_button) and skip_button.get_global_rect().has_point(at)
+	return phase=="story" and is_instance_valid(skip_button) and skip_button.visible and skip_button.get_global_rect().has_point(at)
 
 func _input(event:InputEvent) -> void:
 	if completed: return

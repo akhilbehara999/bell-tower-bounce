@@ -1,10 +1,12 @@
-# Bell Tower Bounce 🔔
+# Bell Tower Bounce (BTB) 🔔
+
+<img src="art/btb-icon.png" width="160" alt="BTB app icon">
 
 A Gothic, offline slingshot platformer by **AK Games**. Guide a tiny lantern up a flooded bell tower, leap between ancient platforms, gather stars and stay ahead of the rising water.
 
 ## Downloads
 
-[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. Version 1.2.0 includes the latest campaign, skin shop, gameplay refinements, wallet cleanup and full procedural 3D cinematic. Android requires Android 7.0 or newer.
+[GitHub Releases](https://github.com/akhilbehara999/bell-tower-bounce/releases) is the home of the Windows x64 edition and Android processor variants. The latest source includes the BTB app label and approved new icon, restored splash artwork, lighter procedural story, and improved haptics. The release links below currently point to v1.2.0. Android requires Android 7.0 or newer.
 
 | Platform | Recommended build |
 |---|---|
@@ -45,7 +47,8 @@ Actual in-game captures from the released v1.1.0 Godot mobile portrait and deskt
 - Brief hit freeze, world-only shake and a rising, fading PERFECT! effect.
 - No health bar: survive the water and avoid being knocked off the platforms.
 - Original relaxing soundtrack and matching sound effects, independently toggleable.
-- A fully code-rendered procedural 3D introduction: bronze bell, Gothic stonework, moonlight, flood water, glowing lantern, four camera-driven story scenes, Skip and Replay Story in Settings (2s studio, 12s story, 2s title).
+- A fully code-rendered procedural 3D introduction: bronze bell, Gothic stonework, moonlight, flood water, glowing lantern, four camera-driven story scenes, story-only Skip and Replay Story in Settings. Godot splash minimum 0.5s, restored AK Games intro 1s, story 12s on first launch, original title splash 0.5s.
+- Optimized live 3D rendering and mobile haptic feedback for menu and gameplay events; Haptics defaults on for new installs and respects saved settings.
 - Floating ledges have dedicated stone artwork; wallet claims are safely pruned after finished runs without changing owned skins or balance.
 - Full-height mobile portrait layout plus a separate landscape desktop interface.
 
@@ -69,11 +72,12 @@ Portable export presets: Android ARM64, Android ARMv7, Android x86_64 and Window
 godot --headless --editor --import --path .
 XDG_DATA_HOME=/tmp/bell-game-qa godot --headless --path . --script qa/test_game.gd
 XDG_DATA_HOME=/tmp/bell-wallet-qa godot --headless --path . --script qa/test_combo_skins.gd
+XDG_DATA_HOME=/tmp/bell-haptics-qa godot --headless --path . --script qa/test_haptics.gd
 XDG_DATA_HOME=/tmp/bell-levels-qa godot --headless --path . --script qa/test_levels.gd
 XDG_DATA_HOME=/tmp/bell-hard-qa godot --headless --path . --script qa/test_levels.gd -- --all-hard
 ```
 
-Additional QA covers first-launch behavior, saved difficulty slots, audio controls, animation timing, desktop controls, moving platforms, wind and bats. Use separate isolated user-data directories for each QA script. The source update passed 53 gameplay checks 138 campaign checks, and 35 wallet cleanup checks, including all 90 floors on Hard. Desktop captures can be generated with `qa/test_desktop.gd` in an appropriate graphical environment. Exported binaries should be tested on target hardware before calling them production-verified.
+Additional QA covers first-launch behavior, saved difficulty slots, audio controls, animation timing, desktop controls, moving platforms, wind and bats. Use separate isolated user-data directories for each QA script. The source update passed 53 gameplay checks, 138 campaign checks, 35 wallet cleanup checks, and 31 haptics checks, including all 90 floors on Hard. Desktop captures can be generated with `qa/test_desktop.gd` in an appropriate graphical environment. Exported binaries should be tested on target hardware before calling them production-verified.
 
 ## Credits
 

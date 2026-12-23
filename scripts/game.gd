@@ -167,7 +167,18 @@ var perfect_left := 0.0
 var perfect_at := Vector2.ZERO
 var ui: Control
 var buttons := {}
-var opts := {"Music":true, "Sound Effects":true, "Haptics":false}
+# Fresh installations have haptics enabled; explicit saved OFF is still
+# loaded by read_save(). Desktop never sends handheld vibration commands.
+var opts := {"Music":true, "Sound Effects":true, "Haptics":true}
+# Short event pulses, rather than imperceptible 9/12ms blips or vibration
+# on every rendered frame. Keep the device's native amplitude setting.
+const HAPTIC_PULSES := {
+	"menu":40,"enabled":95,"jump":42,"land":38,"perfect":58,
+	"spring":70,"boost":55,"pickup":40,"hit":80,"complete":105,"out":110
+}
+const HAPTIC_GAP_MS := 15
+var last_haptic_end_ms := -1
+var last_haptic_duration_ms := 0
 var sounds := {}
 var music: AudioStreamPlayer
 var active_effects: Array[AudioStreamPlayer] = []
@@ -291,7 +302,7 @@ func complete_level() -> void:
 	camera = minf(camera,p.y-view_h*0.655)
 	fx(p-Vector2(0,56),GOLD,30,2.4)
 	sound("bell")
-	buzz(42)
+	buzz("complete")
 	set_screen("level_complete")
 
 func apply_music() -> void:
@@ -325,8 +336,29 @@ func sound(id:String) -> void:
 		player.queue_free())
 	player.play()
 
-func buzz(ms:int) -> void:
-	if opts.Haptics: Input.vibrate_handheld(ms)
+func haptics_supported() -> bool:
+	return not desktop_hosted and OS.get_name() in ["Android","iOS"]
+
+func haptic_now_ms() -> int:
+	return Time.get_ticks_msec()
+
+func emit_haptic(ms:int) -> void:
+	# Godot's native implementation handles Android/iOS and the device's
+	# default motor amplitude. The Android presets include VIBRATE.
+	Input.vibrate_handheld(ms,-1.0)
+
+func buzz(event:String) -> void:
+	if not opts.Haptics or not haptics_supported(): return
+	var duration:=int(HAPTIC_PULSES.get(event,0))
+	if duration<=0: return
+	var now:=haptic_now_ms()
+	# An acknowledged pickup/landing in the same tick should not replace
+	# an active stronger impact. A stronger event may interrupt a weak one.
+	if now<last_haptic_end_ms+HAPTIC_GAP_MS and duration<=last_haptic_duration_ms:
+		return
+	last_haptic_duration_ms=duration
+	last_haptic_end_ms=now+duration
+	emit_haptic(duration)
 
 func set_screen(screen:String) -> void:
 	if screen!=state:
@@ -545,7 +577,7 @@ func update_level_bats() -> void:
 		knock(at,BAT_KNOCK,BAT_LIFT)
 		hurt_left=LanternAnimator.DAMAGE_LENGTH
 		sound("hit")
-		buzz(32)
+		buzz("hit")
 		hit_feedback()
 		return
 
@@ -695,6 +727,7 @@ func jump(launch:Vector2, spring_jump:bool=false) -> void:
 	squash = -0.13
 	fx(p+Vector2(0,R),GOLD,9,1.0)
 	sound("spring" if spring_jump else "jump")
+	buzz("spring" if spring_jump else "jump")
 
 func use_boost() -> void:
 	if ground != null or not boost or state != "play" or spring_flight: return
@@ -704,7 +737,7 @@ func use_boost() -> void:
 	flash = 0.32
 	fx(p+Vector2(0,12),Color("#ffad50"),16,1.6)
 	sound("boost")
-	buzz(12)
+	buzz("boost")
 
 func choose_spring_destination(level:int) -> Node2D:
 	spring_steps = spring_rng.randi_range(3,5)
@@ -754,6 +787,7 @@ func land(a:Node2D) -> void:
 		spring_target = choose_spring_destination(a.tier)
 	else:
 		sound("land")
+		var landing_haptic:="land"
 		if air_pointer and pointer != -99:
 			air_pointer = false
 			aim = true
@@ -762,8 +796,10 @@ func land(a:Node2D) -> void:
 				combo += 1
 				perfect_at = p
 				perfect_left = PERFECT_DURATION
+				landing_haptic="perfect"
 			else:
 				combo = 0
+		buzz(landing_haptic)
 	if state=="play": persist_run()
 
 func landing_hit(before:Vector2,after:Vector2,only:Node2D=null,from_time:float=-1.0,to_time:float=-1.0) -> Dictionary:
@@ -869,7 +905,7 @@ func end_run(flood:bool) -> void:
 	fx(p,Color("#77dbd8") if flood else GOLD,29,2.3)
 	if flood: sound("splash")
 	sound("out")
-	buzz(65)
+	buzz("out")
 	finish_record()
 	if active_level==0: remove_run_slot(difficulty)
 	set_screen("out")
@@ -1009,6 +1045,7 @@ func collect_pickup(item:Dictionary) -> bool:
 	stars += amount
 	fx(item.p,GOLD,13,1.3)
 	sound("oil" if item.kind=="oil" else "star")
+	buzz("pickup")
 	return true
 
 func restore_claimed_pickups() -> void:
@@ -1034,14 +1071,14 @@ func update_hazards() -> void:
 			knock(at,225,-245)
 			hurt_left = LanternAnimator.DAMAGE_LENGTH
 			sound("hit")
-			buzz(32)
+			buzz("hit")
 			hit_feedback()
 		elif inv<=0 and bell_cd<=0 and p.distance_to(at)<40:
 			bell_cd = 0.62
 			knock(at,360,-170)
 			hurt_left = LanternAnimator.DAMAGE_LENGTH
 			sound("bell")
-			buzz(28)
+			buzz("hit")
 			fx(p,GOLD,12,1.0)
 			hit_feedback()
 
@@ -1079,7 +1116,7 @@ func label_center(txt:String,y:float,size:int,color:Color=GOLD,face:Font=null,x:
 	draw_string(used,at+Vector2(1,3),txt,HORIZONTAL_ALIGNMENT_LEFT,-1,size,Color("#06131b"))
 	draw_string(used,at,txt,HORIZONTAL_ALIGNMENT_LEFT,-1,size,color)
 
-func button(id:String,txt:String,x:float,y:float,w:float,h:float,action:Callable,primary:bool=false,sz:int=24) -> Button:
+func button(id:String,txt:String,x:float,y:float,w:float,h:float,action:Callable,primary:bool=false,sz:int=24,haptic_feedback:bool=true) -> Button:
 	var b := Button.new()
 	b.name = id
 	b.text = txt
@@ -1115,7 +1152,7 @@ func button(id:String,txt:String,x:float,y:float,w:float,h:float,action:Callable
 	b.button_down.connect(func():
 		feedback_rect=b.get_global_rect()
 		feedback_age=0.0
-		if opts.Haptics: buzz(9))
+		if haptic_feedback: buzz("menu"))
 	b.pressed.connect(func(): sound("ui"); action.call())
 	ui.add_child(b)
 	buttons[id] = b
@@ -1130,8 +1167,8 @@ func request_story_replay() -> void:
 func ref_box(x:float,y:float,w:float,h:float) -> Rect2:
 	return Rect2(x*W/941.0,y*H/1672.0,w*W/941.0,h*H/1672.0)
 
-func skin_button(id:String,txt:String,area:Rect2,action:Callable) -> Button:
-	var b := button(id,txt,area.position.x,area.position.y,area.size.x,area.size.y,action,false,14)
+func skin_button(id:String,txt:String,area:Rect2,action:Callable,haptic_feedback:bool=true) -> Button:
+	var b := button(id,txt,area.position.x,area.position.y,area.size.x,area.size.y,action,false,14,haptic_feedback)
 	b.tooltip_text = txt
 	for key in ["font_color","font_hover_color","font_focus_color","font_pressed_color","font_outline_color"]:
 		b.add_theme_color_override(key,Color.TRANSPARENT)
@@ -1148,7 +1185,11 @@ func toggle(key:String,b:Button) -> void:
 	apply_music()
 	save()
 	if key == "Sound Effects" and opts[key]: sound("ui")
-	if key == "Haptics" and opts[key]: buzz(26)
+	if key == "Haptics" and opts[key]:
+		# Distinct test pulse when toggled ON; the OFF switch stays quiet.
+		last_haptic_end_ms=-1
+		last_haptic_duration_ms=0
+		buzz("enabled")
 
 func refresh_layout() -> void:
 	view_h = maxf(400.0,get_viewport_rect().size.y)
@@ -1385,7 +1426,7 @@ func build_ui() -> void:
 			skin_button("Back","Back",ref_box(28,36,141,139),action_home)
 			for i in range(opts.size()):
 				var key:String = opts.keys()[i]
-				var b := skin_button("Toggle"+str(i),"ON" if opts[key] else "OFF",ref_box(665,520+i*133,178,91),func(): pass)
+				var b := skin_button("Toggle"+str(i),"ON" if opts[key] else "OFF",ref_box(665,520+i*133,178,91),func(): pass,key!="Haptics")
 				b.tooltip_text = key + ": " + b.text
 				b.pressed.connect(toggle.bind(key,b))
 			skin_button("Done","DONE",ref_box(76,996,789,158),action_home)
